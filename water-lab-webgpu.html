@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.55 Restore stable optical shaders</title>
+<title>Rift Water Lab · WebGPU 28.14.56 Independent scene color capture diagnostics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,12 +115,13 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.55</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.56</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
   <div id="frameProfile" style="font-size:11px;line-height:1.4;color:#b5e4e8;margin:4px 0" role="status">Frame profiler: collecting</div>
   <div id="fluidHud" style="font-size:11px;line-height:1.35;color:#a9dce5;margin:4px 0;overflow-wrap:anywhere" role="status">3D fluid: initializing</div>
+  <div id="captureProbeUI" hidden style="font-size:11px;color:#a9e7e6"><span id="captureProbeStatus">Scene color capture: waiting</span> <label><input type="checkbox" id="capturePreview" checked> Preview</label></div>
   <details id="diagnostics">
    <summary>Diagnostics &amp; performance</summary>
    <div class="diagnosticBody">
@@ -131,7 +132,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
   </details>
  </div>
 </div>
-<script>if(new URLSearchParams(location.search).has("diagnostics"))document.getElementById("diagnostics").open=true;</script>
+<script>if(new URLSearchParams(location.search).has("captureColor"))document.getElementById("captureProbeUI").hidden=false;if(new URLSearchParams(location.search).has("diagnostics"))document.getElementById("diagnostics").open=true;</script>
 <div id="controls" class="panel">
  <div class="quickBar">
   <button id="modeSwitch" aria-pressed="true">Camera: Chase</button><button id="leaveBoat" type="button">Leave boat</button>
@@ -288,6 +289,63 @@ let surfaceDetail=.90,surfaceGlitter=1.0,fineRipple=.45,reflectionMode='enhanced
 let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
+// Stage 1: independent scene-color capture. No changes to the ocean material.
+const captureColorTest=new URLSearchParams(location.search).has('captureColor');
+let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
+let colorProbeLast=-100,colorProbeReady=false;
+function updateColorProbe(t){
+ if(!captureColorTest||colorProbeFault||!nearWater||!isWebGPU)return;
+ const label=$('captureProbeStatus');
+ try{
+  if(!colorProbeTarget){
+   colorProbeTarget=new THREE.RenderTarget(320,180,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
+   const m=new THREE.MeshBasicNodeMaterial();
+   m.colorNode=oceanTSL.texture(colorProbeTarget.texture);
+   m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
+   colorProbeQuad=new THREE.QuadMesh(m);
+  }
+  if(t-colorProbeLast<.12)return;
+  const previous=renderer.getRenderTarget(),hidden=[];
+  const shadow=mainSun?.castShadow;
+  try{
+   for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,...coastalLipMeshes])){
+    if(obj?.visible){hidden.push(obj);obj.visible=false;}
+   }
+   if(mainSun)mainSun.castShadow=false;
+   renderer.setRenderTarget(colorProbeTarget);
+   renderer.clear();
+   const pending=renderer.render(scene,camera);
+   if(pending?.catch)pending.catch(colorProbeFail);
+   colorProbeReady=true;colorProbeLast=t;colorProbeFrames++;
+   label.textContent='Scene color capture: '+colorProbeFrames+' frames · 320×180 · ocean excluded';
+  }finally{
+   renderer.setRenderTarget(previous);
+   for(const obj of hidden)obj.visible=true;
+   if(mainSun)mainSun.castShadow=shadow;
+  }
+ }catch(e){colorProbeFail(e);}
+}
+function colorProbeFail(e){
+ colorProbeFault=String(e?.message||e);colorProbeReady=false;
+ const label=$('captureProbeStatus');if(label)label.textContent='Scene capture failed: '+colorProbeFault;
+ console.warn('Scene color probe',e);
+}
+function drawColorProbe(){
+ if(!captureColorTest||!colorProbeReady||colorProbeFault||!colorProbeQuad||!$('capturePreview').checked)return;
+ const viewport=new THREE.Vector4(),scissor=new THREE.Vector4();
+ const oldTest=renderer.getScissorTest(),oldClear=renderer.autoClear;
+ renderer.getViewport(viewport);renderer.getScissor(scissor);
+ try{
+  const size=renderer.getSize(new THREE.Vector2()),w=Math.min(210,size.x*.48),h=w*180/320;
+  renderer.autoClear=false;
+  renderer.setViewport(8,size.y*.45,w,h);
+  renderer.setScissor(8,size.y*.45,w,h);renderer.setScissorTest(true);
+  const pending=colorProbeQuad.render(renderer);if(pending?.catch)pending.catch(colorProbeFail);
+ }catch(e){colorProbeFail(e);}
+ finally{
+  renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(oldTest);renderer.autoClear=oldClear;
+ }
+}
 function setupUnderwaterMirror(){
  if(underwaterMirror||mirrorFailed||!oceanTSL||new URLSearchParams(location.search).has('noMirror'))return;
  try{
@@ -10052,7 +10110,9 @@ async function init3D(forceWebGL=false){
    updateRCThickness(clockTime);
    syncLocalWaterOptics();
    updateHullScreen(clockTime);
+   if(captureColorTest)updateColorProbe(clockTime);
    const pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
+   if(captureColorTest)drawColorProbe();
    if(!window.__waterFirstFrame){
     if(oceanURLParams.has('transmissionProbe'))$('resolution').textContent='Transmission probe: '+(waterNearMaterial?.userData.transmissionProbe?'node active · T='+waterNearMaterial.transmission:'material fallback · probe unavailable');
     window.__waterFirstFrame=true;
@@ -10150,4 +10210,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.55 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.56 -->

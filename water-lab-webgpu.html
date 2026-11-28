@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.30 Coastal and ocean performance pass</title>
+<title>Rift Water Lab · WebGPU 28.14.31 Native WebGPU coastal fluid compute</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.30</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.31</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6583,6 +6583,97 @@ function cvSample(arr,x,y,z){
  return (lo*(1-v)+hi*v)*(1-w)+(lo2*(1-v)+hi2*v)*w;
 }
 const cvBore={};
+
+ // Native compute for the coastal 3D velocity and gas patch. Only the
+ // integrated optical column is read back; full simulation stays resident.
+ let cvGPU=null,cvGPUFault=false;
+ const cvGPUCode=`
+ struct Params{dt:f32,time:f32,shift:f32,pad:f32};
+ @group(0) @binding(0) var<storage,read> src:array<vec4<f32>>;
+ @group(0) @binding(1) var<storage,read_write> dst:array<vec4<f32>>;
+ @group(0) @binding(2) var<storage,read> forcing:array<vec4<f32>>;
+ @group(0) @binding(3) var<storage,read> pressure:array<f32>;
+ @group(0) @binding(4) var<storage,read_write> result:array<f32>;
+ @group(0) @binding(5) var<storage,read_write> divergence:array<f32>;
+ @group(0) @binding(6) var<uniform> par:Params;
+ fn id(q:vec3<i32>)->u32{return u32((q.z*12+q.y)*32+q.x);}
+ fn coord(n:u32)->vec3<i32>{return vec3<i32>(i32(n%32u),i32((n/32u)%12u),i32(n/384u));}
+ fn inside(q:vec3<i32>)->bool{return all(q>=vec3<i32>(0))&&all(q<vec3<i32>(32,12,24));}
+ fn force(q:vec3<i32>)->vec4<f32>{return forcing[u32(q.z*32+q.x)];}
+ fn wet(q:vec3<i32>)->bool{if(!inside(q)){return false;}return (f32(q.y)+.5)*.13<force(q).x;}
+ fn readShift(q:vec3<i32>)->vec4<f32>{let p=q+vec3<i32>(i32(par.shift),0,0);if(!inside(p)){return vec4<f32>(0.);}return src[id(p)];}
+ fn sample(p:vec3<f32>)->vec4<f32>{
+ let a=clamp(p,vec3<f32>(0.),vec3<f32>(30.999,10.999,22.999));let q=vec3<i32>(floor(a));let f=fract(a);
+ let lo=mix(mix(readShift(q),readShift(q+vec3<i32>(1,0,0)),f.x),mix(readShift(q+vec3<i32>(0,1,0)),readShift(q+vec3<i32>(1,1,0)),f.x),f.y);
+ let r=q+vec3<i32>(0,0,1);
+ let hi=mix(mix(readShift(r),readShift(r+vec3<i32>(1,0,0)),f.x),mix(readShift(r+vec3<i32>(0,1,0)),readShift(r+vec3<i32>(1,1,0)),f.x),f.y);
+ return mix(lo,hi,f.z);}
+ @compute @workgroup_size(64) fn advect(@builtin(global_invocation_id) g:vec3<u32>){
+ let n=g.x;if(n>=9216u){return;}let q=coord(n);if(!wet(q)){dst[n]=vec4<f32>(0.);return;}
+ let f=force(q);let old=readShift(q);let d=(f32(q.y)+.5)*.13;let roll=f.w*exp(-d*2.8);let phase=f32(q.x)*.84+f32(q.z)*.68-par.time*2.4;
+ let back=vec3<f32>(q)-old.xyz*vec3<f32>(par.dt/.4,-par.dt/.13,par.dt/.4);
+ let v=sample(back);let gas=sample(back+vec3<f32>(0.,.20*par.dt/.13,0.)).w;
+ dst[n]=vec4<f32>(clamp(v.x*.84+f.y*.16+sin(phase)*roll*.12,-2.5,2.5),clamp(v.y*.89+roll*sin(phase+d*8.)*.18,-1.,1.),clamp(v.z*.84+f.z*.16+cos(phase)*roll*.18,-2.5,2.5),clamp(gas*exp(-par.dt*.65)+par.dt*roll*(.8+.4*sin(phase+d*5.)),0.,1.));
+ }
+ fn vel(q:vec3<i32>)->vec3<f32>{if(!wet(q)){return vec3<f32>(0.);}return src[id(q)].xyz;}
+ fn pr(q:vec3<i32>,p:f32)->f32{if(!wet(q)){return p;}return pressure[id(q)];}
+ @compute @workgroup_size(64) fn div(@builtin(global_invocation_id) g:vec3<u32>){
+ let n=g.x;if(n>=9216u){return;}let q=coord(n);result[n]=0.;divergence[n]=0.;if(!wet(q)){return;}
+ let x=vec3<i32>(1,0,0);let y=vec3<i32>(0,1,0);let z=vec3<i32>(0,0,1);
+ divergence[n]=(vel(q+x).x-vel(q-x).x)/.8+(vel(q-y).y-vel(q+y).y)/.26+(vel(q+z).z-vel(q-z).z)/.8;}
+ @compute @workgroup_size(64) fn jacobi(@builtin(global_invocation_id) g:vec3<u32>){
+ let n=g.x;if(n>=9216u){return;}let q=coord(n);if(!wet(q)){result[n]=0.;return;}let p=pressure[n];
+ let x=vec3<i32>(1,0,0);let y=vec3<i32>(0,1,0);let z=vec3<i32>(0,0,1);
+ let hx=6.25;let hy=1./(.13*.13);
+ result[n]=((pr(q+x,p)+pr(q-x,p)+pr(q+z,p)+pr(q-z,p))*hx+(pr(q+y,p)+pr(q-y,p))*hy-divergence[n]/par.dt)/(4.*hx+2.*hy);}
+ @compute @workgroup_size(64) fn project(@builtin(global_invocation_id) g:vec3<u32>){
+ let n=g.x;if(n>=9216u){return;}let q=coord(n);if(!wet(q)){dst[n]=vec4<f32>(0.);return;}let p=pressure[n];
+ let x=vec3<i32>(1,0,0);let y=vec3<i32>(0,1,0);let z=vec3<i32>(0,0,1);
+ let v=src[n];let grad=vec3<f32>((pr(q+x,p)-pr(q-x,p))/.8,(pr(q-y,p)-pr(q+y,p))/.26,(pr(q+z,p)-pr(q-z,p))/.8);
+ dst[n]=vec4<f32>(clamp(v.xyz-par.dt*grad,vec3<f32>(-2.5,-1.,-2.5),vec3<f32>(2.5,1.,2.5)),v.w);}
+ @compute @workgroup_size(64) fn integrate(@builtin(global_invocation_id) g:vec3<u32>){
+ let n=g.x;if(n>=768u){return;}let i=i32(n%32u);let k=i32(n/32u);var sum=0.;
+ for(var j=0;j<12;j++){sum+=src[id(vec3<i32>(i,j,k))].w*.13;}result[n]=sum;}
+ `;
+ function makeCVGPU(d){
+ const alloc=(size)=>d.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
+ const a={d,vel:[alloc(CVN*16),alloc(CVN*16)],p:[alloc(CVN*4),alloc(CVN*4)],div:alloc(CVN*4),forcing:alloc(CVX*CVZ*16),column:alloc(CVX*CVZ*4),dummy:alloc(CVN*16),uniform:d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),stage:d.createBuffer({size:CVX*CVZ*4,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),pending:false,ready:false,ox:0};
+ const layout=d.createBindGroupLayout({entries:[0,1,2,3,4,5,6].map(i=>({binding:i,visibility:GPUShaderStage.COMPUTE,buffer:{type:i===6?'uniform':i===0||i===2||i===3?'read-only-storage':'storage'}}))});
+ const module=d.createShaderModule({code:cvGPUCode}),pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
+ module.getCompilationInfo?.().then(info=>{if(info.messages.some(m=>m.type==='error')){cvGPUFault=true;console.warn('Coastal compute shader',info.messages);}}).catch(()=>{});
+ a.pipelines={};for(const entryPoint of ['advect','div','jacobi','project','integrate'])a.pipelines[entryPoint]=d.createComputePipeline({layout:pl,compute:{module,entryPoint}});
+ a.layout=layout;a.input=new Float32Array(CVX*CVZ*4);return a;
+ }
+ function dispatchCVGPU(a,t,ox,oz,dt){
+ if(cvGPUFault||new URLSearchParams(location.search).has('cpuCoastal'))return false;
+ const d=rendererGPUDevice();if(!d)return false;
+ try{
+ if(!cvGPU||cvGPU.d!==d)cvGPU=makeCVGPU(d);
+ const g=cvGPU;if(g.pending)return true;
+ const shift=g.ready?Math.round((ox-g.ox)/CVH):CVX;
+ for(let k=0;k<CVZ;k++)for(let i=0;i<CVX;i++){
+ const x=ox+(i+.5)*CVH,z=islandCoastZ(x)+oz+(k+.5)*CVH,b=sampleShoreBore(x,z,cvBore),q=(k*CVX+i)*4;
+ g.input[q]=b.weight>.02?b.depth:0;g.input[q+1]=b.vx;g.input[q+2]=b.vz;g.input[q+3]=b.air;
+ }
+ d.queue.writeBuffer(g.forcing,0,g.input);d.queue.writeBuffer(g.uniform,0,new Float32Array([dt,t,shift,0]));
+ const enc=d.createCommandEncoder();
+ const run=(name,src,dst,p,result,count=CVN)=>{
+ const buffers=[src,dst,g.forcing,p,result,g.div,g.uniform];
+ const group=d.createBindGroup({layout:g.layout,entries:buffers.map((buffer,binding)=>({binding,resource:{buffer}}))});
+ const pass=enc.beginComputePass();pass.setPipeline(g.pipelines[name]);pass.setBindGroup(0,group);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
+ };
+ run('advect',g.vel[0],g.vel[1],g.p[0],g.column);
+ run('div',g.vel[1],g.dummy,g.p[1],g.p[0]);
+ for(let i=0;i<7;i++)run('jacobi',g.vel[1],g.dummy,g.p[i%2],g.p[1-i%2]);
+ run('project',g.vel[1],g.vel[0],g.p[1],g.column);
+ run('integrate',g.vel[0],g.dummy,g.p[0],g.column,CVX*CVZ);
+ enc.copyBufferToBuffer(g.column,0,g.stage,0,CVX*CVZ*4);d.queue.submit([enc.finish()]);
+ g.pending=true;g.ready=true;g.ox=ox;
+ g.stage.mapAsync(GPUMapMode.READ).then(()=>{if(a.ready&&a.ox===ox)a.column.set(new Float32Array(g.stage.getMappedRange()));g.stage.unmap();g.pending=false;}).catch(e=>{g.pending=false;cvGPUFault=true;console.warn('Coastal GPU readback fallback',e);});
+ return true;
+ }catch(e){cvGPUFault=true;console.warn('Coastal GPU fallback',e);return false;}
+ }
+
 function stepCoastalVolume(t){
  if(!shoreHydro||!boat||breakingMode!=='advanced'||foamStrength<=.01){if(coastalVolume)coastalVolume.ready=false;return;}
  const actor=walkMode&&player?player:boat,x=actor.position.x,z=actor.position.z;
@@ -6602,6 +6693,7 @@ function stepCoastalVolume(t){
   }
   a.ox=ox;a.oz=oz;a.ready=true;
  }
+ if(dispatchCVGPU(a,t,ox,oz,dt))return;
  const wet=a.wet,active=[];
  for(let k=0;k<CVZ;k++)for(let i=0;i<CVX;i++){
   const wx=a.ox+(i+.5)*CVH,wz=islandCoastZ(wx)+a.oz+(k+.5)*CVH;
@@ -9808,4 +9900,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.30 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.31 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.8 Natural shoreline and breaker energy</title>
+<title>Rift Water Lab · WebGPU 28.14.9 Coupled surf bores and whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.8</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.9</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3255,7 +3255,7 @@ function createTropicalShoreline(){
   ()=>new THREE.Color(0xffffff),shorelineFoamMaterial);
  // A separate surface-following surf band displays simulated breaker energy.
  const surfMat=new THREE.MeshBasicMaterial({color:0xe4f9f3,vertexColors:true,transparent:true,opacity:.72,depthWrite:false,side:THREE.DoubleSide});
- shoreBreakerMesh=buildBand(20.18,28.18,(x,v)=>.04,()=>new THREE.Color(0xffffff),surfMat);
+ shoreBreakerMesh=buildBand(18.18,28.18,(x,v)=>.04,()=>new THREE.Color(0xffffff),surfMat);
  const count=shoreBreakerMesh.geometry.attributes.position.count;
  shoreBreakerMesh.geometry.setAttribute('color',new THREE.BufferAttribute(new Float32Array(count*4),4));
  createIslandLandmass();
@@ -3386,7 +3386,7 @@ function stepShoreHydro(t){
     const hl=Math.max(0,a.h[l]+bl-b);
     const hr=j===N?Math.max(0,a.forcing[c]-b):Math.max(0,a.h[r]+br-b);
     const ul=a.h[l]>.001?Math.max(-2,Math.min(2,a.q[l]/a.h[l])):0;
-    const ur=j===N?0:(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
+    const ur=j===N?Math.max(-1.5,Math.min(1.5,-a.forcing[c]*Math.sqrt(9.81/Math.max(.12,hr)))):(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
     const speed=Math.max(Math.abs(ul)+Math.sqrt(9.81*hl),Math.abs(ur)+Math.sqrt(9.81*hr));
     a.fh[j]=.5*(hl*ul+hr*ur-speed*(hr-hl));
     a.fq[j]=.5*(hl*ul*ul+hr*ur*ur+4.905*(hl*hl+hr*hr)-speed*(hr*ur-hl*ul));
@@ -3402,7 +3402,8 @@ function stepShoreHydro(t){
     // A supercritical, shoreward-moving bore dissipates momentum into aeration.
     const vel=q/Math.max(.008,nh),fr=Math.abs(vel)/Math.sqrt(9.81*Math.max(.008,nh));
     const crest=Math.max(0,nh-Math.max(0,-b));
-    const onset=Math.max(0,Math.min(1,(crest/Math.max(.10,-b)-.28)/.42))*Math.max(0,Math.min(1,(fr-.35)/.65))*(vel<0?1:0);
+    const frontGradient=j>0?Math.max(0,(nh+b-a.h[k-1]-a.bed[k-1])/SHORE_DZ):0;
+    const onset=Math.max(0,Math.min(1,(crest/Math.max(.10,-b)-.22)/.38))*Math.max(0,Math.min(1,(Math.max(fr,frontGradient*2)-.22)/.65))*(vel<0?1:0);
     const adv=Math.min(.8,Math.abs(vel)*dt/SHORE_DZ);
     const upstream=base+Math.max(0,Math.min(N-1,j+(vel<0?1:-1)));
     a.nextBreaker[k]=Math.min(1,(a.breaker[k]*(1-adv)+a.breaker[upstream]*adv)*Math.exp(-dt*.8)+onset*dt*4);
@@ -3421,6 +3422,30 @@ function stepShoreHydro(t){
   a.speed[c]=speed;
  }
  return a;
+}
+// Bilinear reconstruction of the coastal solver, including the slope
+// of the bore front. Shared by the rendered surface and waterline sampler.
+const shoreSurfaceSample={height:0,sx:0,sz:0,foam:0,weight:0};
+function sampleShoreBore(x,z,out=shoreSurfaceSample){
+ out.height=out.sx=out.sz=out.foam=out.weight=0;
+ const a=shoreHydro;if(!a||Math.abs(x)>=65)return out;
+ const d=z-islandCoastZ(x)-SHORE_INNER;
+ if(d<0||d>=SHORE_CELLS*SHORE_DZ)return out;
+ const u=(x+65)/130*(SHORE_COLUMNS-1),v=Math.max(0,Math.min(SHORE_CELLS-1,d/SHORE_DZ-.5));
+ const c=Math.floor(u),c1=Math.min(SHORE_COLUMNS-1,c+1),j=Math.floor(v),j1=Math.min(SHORE_CELLS-1,j+1),f=u-c,g=v-j,N=SHORE_CELLS;
+ const k=c*N+j,l=c1*N+j,m=c*N+j1,n=c1*N+j1;
+ const h0=a.h[k]+a.bed[k],h1=a.h[l]+a.bed[l],h2=a.h[m]+a.bed[m],h3=a.h[n]+a.bed[n];
+ const near=h0+(h1-h0)*f,far=h2+(h3-h2)*f;
+ const mix4=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;
+ const foam=mix4(a.breaker),depth=mix4(a.h);
+ const edge=Math.min(1,(65-Math.abs(x))/6,d/1.5,(SHORE_CELLS*SHORE_DZ-d)/2.5);
+ const wet=Math.min(1,depth/.018);
+ out.weight=Math.max(0,edge)*wet*(.78+.22*foam);
+ out.height=near+(far-near)*g;
+ out.sz=(far-near)/SHORE_DZ;
+ out.sx=((h1-h0)*(1-g)+(h3-h2)*g)*(SHORE_COLUMNS-1)/130-out.sz*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
+ out.foam=foam*wet;
+ return out;
 }
 function updateTropicalShoreline(t){
  if(!shorelineFoamTexture||!shoreSwashMesh||!shoreWetMesh)return;
@@ -3450,13 +3475,15 @@ function updateTropicalShoreline(t){
  if(shoreBreakerMesh){
   const bp=shoreBreakerMesh.geometry.attributes.position,bc=shoreBreakerMesh.geometry.attributes.color;
   for(let j=0;j<rows;j++)for(let i=0;i<stride;i++){
-   const k=j*stride+i,x=bp.getX(k),z=islandCoastZ(x)+20.18+j/(rows-1)*8;
+   const k=j*stride+i,x=bp.getX(k),z=islandCoastZ(x)+18.18+j/(rows-1)*10;
    const c=Math.min(SHORE_COLUMNS-1,Math.round(i/(stride-1)*(SHORE_COLUMNS-1)));
    const cell=Math.min(SHORE_CELLS-1,Math.floor((z-islandCoastZ(x)-SHORE_INNER)/SHORE_DZ));
    const id=c*SHORE_CELLS+Math.max(0,cell),h=hydro.h[id];
    const eta=h+hydro.bed[id];
-   const alpha=hydro.breaker[id]*Math.min(1,h/.035)*Math.sin(Math.PI*j/(rows-1))**.5;
-   bp.setXYZ(k,x,Math.max(eta,waveField(x,z,t).height)+.018,z);
+   const bore=sampleShoreBore(x,z);
+   const alpha=bore.foam*Math.min(1,h/.018)*Math.sin(Math.PI*j/(rows-1))**.5;
+   const base=waveField(x,z,t).height;
+   bp.setXYZ(k,x,base+(bore.height-base)*bore.weight+.009,z);
    bc.setXYZW(k,.92,.98,1,alpha);
   }
   bp.needsUpdate=true;bc.needsUpdate=true;
@@ -3857,7 +3884,8 @@ function sampleFinalWaterSurface(x,z,t){
   bx=x-dx;bz=z-dz;
  }
  const w=waveField(bx,bz,t,interfaceWaveScratch);
- let h=w.height+oceanWakeOffset(x,z)+rcSurfaceOffset(x,z);
+ const bore=sampleShoreBore(x,z);
+ let h=w.height+(bore.height-w.height)*bore.weight+(oceanWakeOffset(x,z)+rcSurfaceOffset(x,z))*shorelineWaveFactor(x,z)*(1-bore.weight);
  const fade=oceanFieldSupport(x,z,36,4);
  for(const p of plungePool){
   const px=bx-p.x,pz=bz-p.z;
@@ -7693,7 +7721,9 @@ function animateWaves(t){
   const disturbance=oceanWakeOffset(wx,wz);
   const liquidLift=rcSurfaceOffset(wx,wz);
   const coastalGain=shorelineWaveFactor(wx,wz);
-  const waterY=wave.height+(disturbance+liquidLift)*coastalGain;
+  const bore=sampleShoreBore(wx,wz);
+  const waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight);
+  wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight;wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight;
   // Hide water wherever the fixed island/beach surface is above the wave.
   // This test runs even outside the local wake support, preventing the
   // fallback surface from drawing through the land.
@@ -9166,4 +9196,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.8 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.9 -->

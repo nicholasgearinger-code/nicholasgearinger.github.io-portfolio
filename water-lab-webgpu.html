@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.43 Multiscale capillary optics and wave thickness</title>
+<title>Rift Water Lab · WebGPU 28.14.44 Anisotropic ocean reflections</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.43</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.44</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -433,9 +433,35 @@ function createOceanMaterial(options){
   const alpha=physicalRoughness.add(microVariance.mul(.035)).clamp(.045,.28).pow(2);
   const a2=alpha.mul(alpha);
   const denom=nh.mul(nh).mul(a2.sub(1)).add(1);
-  const distribution=a2.div(denom.mul(denom).mul(Math.PI).max(.000001));
+  let distribution=a2.div(denom.mul(denom).mul(Math.PI).max(.000001));
   const k=physicalRoughness.add(1).pow(2).mul(.125);
-  const geometryTerm=nl.div(nl.mul(float(1).sub(k)).add(k)).mul(nv.div(nv.mul(float(1).sub(k)).add(k)));
+  let geometryTerm=nl.div(nl.mul(float(1).sub(k)).add(k)).mul(nv.div(nv.mul(float(1).sub(k)).add(k)));
+  // Anisotropic GGX: stable dominant spectral direction, not noisy instantaneous slopes.
+  // Keep isotropic comparison mode available without compiling the extra branch.
+  if(!new URLSearchParams(location.search).has('isotropic')){
+   const primary=waveComponents.reduce((a,b)=>a.amplitude>=b.amplitude?a:b);
+   const axis=vec3(primary.kx,0,primary.kz).normalize();
+   const across=vec3(-primary.kz,0,primary.kx).normalize();
+   const projected=axis.sub(microNormal.mul(axis.dot(microNormal)));
+   const fallback=across.sub(microNormal.mul(across.dot(microNormal)));
+   const tangent=projected.length().greaterThan(.1).select(projected,fallback).normalize();
+   const bitangent=microNormal.cross(tangent).normalize();
+   const strength=wind.mul(.22).add(.24).mul(gust).mul(detailFade.mul(.65).add(.35))
+    .mul(float(1).sub(unresolved.mul(.4).clamp(0,.5))).mul(above).clamp(0,.65);
+   // Preserve the geometric mean of the squared GGX roughness parameter.
+   const stretch=strength.mul(1.25).add(1);
+   const ax=alpha.mul(stretch).max(.002),ay=alpha.div(stretch).max(.002);
+   const th=tangent.dot(halfVector),bh=bitangent.dot(halfVector);
+   const q=th.div(ax).pow(2).add(bh.div(ay).pow(2)).add(nh.mul(nh));
+   distribution=float(1).div(ax.mul(ay).mul(Math.PI).mul(q.mul(q)).max(.000001));
+   // Directional Smith masking-shadowing for the same anisotropic distribution.
+   const lambda=(d,nd)=>{
+    const a=tangent.dot(d).mul(ax),b=bitangent.dot(d).mul(ay);
+    return float(1).add(a.mul(a).add(b.mul(b)).div(nd.mul(nd).max(.0004))).sqrt().sub(1).mul(.5);
+   };
+   const smith=float(1).div(float(1).add(lambda(v,nv)).add(lambda(sun,nl.max(.02))));
+   geometryTerm=geometryTerm.mul(float(1).sub(strength)).add(smith.mul(strength));
+  }
   const glint=distribution.mul(geometryTerm).mul(f).div(nv.mul(4).max(.08)).clamp(0,1.35)
    .mul(nl.greaterThan(0).select(1,0)).mul(oceanGlintControls.y.clamp(0,2)).mul(.18).mul(above);
   // Forward scattering through thin, backlit crests. Continuous height
@@ -9979,4 +10005,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.43 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.44 -->

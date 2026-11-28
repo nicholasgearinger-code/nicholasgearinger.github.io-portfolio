@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.22 Unified coastal optics and foam scattering</title>
+<title>Rift Water Lab · WebGPU 28.14.23 Turbulent surf and softer optical transition</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.22</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.23</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3530,13 +3530,14 @@ function createContinuousSurf(){
  for(let k=0;k<n;k++){uv[k*2]=p[k*3]/4;uv[k*2+1]=p[k*3+2]/4;}
  g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
  g.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage));
- const mat=new THREE.MeshPhysicalMaterial({vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,metalness:0,roughness:.23,ior:1.333,clearcoat:.38,clearcoatRoughness:.19,envMap:reflectionEnvironment||null,envMapIntensity:.65});
- if(surfaceNormalMap){mat.normalMap=surfaceNormalMap.clone();mat.normalMap.needsUpdate=true;mat.normalScale.set(.14,.14);}
+ const mat=new THREE.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,metalness:0,roughness:.16,ior:1.333,clearcoat:.45,clearcoatRoughness:.13,envMap:reflectionEnvironment||null,envMapIntensity:.38});
+ if(surfaceNormalMap){mat.normalMap=surfaceNormalMap.clone();mat.normalMap.needsUpdate=true;mat.normalScale.set(.30,.30);}
  shoreContinuousMesh=new THREE.Mesh(g,mat);shoreContinuousMesh.frustumCulled=false;shoreContinuousMesh.renderOrder=2;scene.add(shoreContinuousMesh);
  // Cache stationary terrain and interpolation coordinates.
  const d=new Float32Array(n);
  for(let k=0;k<n;k++){const x=p[k*3],z=p[k*3+2],off=z-islandCoastZ(x);d[k]=off<=20.18?beachSurfaceHeight(x,z):-seabedDepth(x,z);}
  g.userData.bed=d;
+
 }
 const surfSample={};
 function updateContinuousSurf(t){
@@ -3555,12 +3556,13 @@ function updateContinuousSurf(t){
   for(let j=0;j<=SURF_Z;j++){
    const k=i*(SURF_Z+1)+j,z=coast+SURF_IN+(SURF_OUT-SURF_IN)*j/SURF_Z,off=z-coast;
    const b=sampleShoreBore(x,z,surfSample);
-   const seam=smooth((off-25.5)/(SURF_OUT-25.5));
+   const seam=smooth((off-24.0)/(SURF_OUT-24.0));
    const offshore=inner.height+(outer.height-inner.height)*seam;
-   const eta=b.height*(1-seam)+offshore*seam;
+   const support=b.weight>0?1:0;
+   const eta=b.height*(1-seam)*support+offshore*(1-(1-seam)*support);
    const h=Math.max(0,eta-bed[k]),wet=smooth(h/.035);
-   const fade=side*(1-smooth((off-25.5)/(SURF_OUT-25.5)));
-   const foam=clamp(b.foam*foamStrength*2.2);
+   const fade=side*(1-smooth((off-26.0)/(SURF_OUT-26.0)));
+   const foam=clamp(b.foam*foamStrength*1.35);
    const sx=b.sx*(1-seam)+outer.slopeX*seam,sz=b.sz*(1-seam)+outer.slopeZ*seam;
    const micro=.025*Math.sin(x*4.7+z*6.1-t*3.4)+.018*Math.sin(x*8.9-z*5.2+t*4.1);
    const inv=1/Math.hypot(sx+micro,1,sz-micro);
@@ -3570,14 +3572,16 @@ function updateContinuousSurf(t){
    const cos=clamp(Math.abs((vx*nx+vy*ny+vz*nz)/vl));
    const fresnel=.0204+.9796*Math.pow(1-cos,5);
    const path=h/Math.max(.38,Math.sqrt(1-(1-cos*cos)/(1.333*1.333)));
-   const extinction=1-Math.exp(-path*2.3),opacity=wet*fade*(fresnel+(1-fresnel)*extinction);
+   const extinction=1-Math.exp(-path*1.15),opacity=wet*fade*(fresnel*.30+(1-fresnel*.30)*extinction);
    // Use the same spectral base as the offshore material; vary only
    // optical path and aeration, not an independent coastal color.
    oceanSpectralTint(x,z,eta,sx,sz,tint,0);
-   const grain=.5+.23*Math.sin(x*12.3+z*8.7-t*b.vz)+.17*Math.sin(x*21.1-z*15.3+t*b.vx)+.10*Math.cos(x*33.1+z*24.7);
-   const bubbles=smooth((foam-grain*.42)/.48);
-   const density=foam*(.35+.65*bubbles);
-   const white=clamp(1-Math.exp(-density*(.4+Math.min(.22,h)*12)));
+   const ax=x-t*b.vx*.65,az=z-t*b.vz*.65;
+   const warp=Math.sin(ax*2.7+az*3.8)*.75;
+   const grain=.50+.24*Math.sin(ax*5.3+az*7.7+warp)+.16*Math.sin(ax*11.4-az*9.2-warp)+.10*Math.cos(ax*18.2+az*15.9);
+   const clumps=smooth((foam-grain*.75)/.32);
+   const density=foam*(.08+.92*clumps);
+   const white=clamp(1-Math.exp(-density*(.25+Math.min(.22,h)*8)));
    p.setY(k,Math.max(bed[k]+.004,eta+.008));
    c.setXYZW(k,tint[0]+(.88-tint[0])*white,tint[1]+(.94-tint[1])*white,tint[2]+(.96-tint[2])*white,Math.max(opacity,wet*fade*white*.94));
   }
@@ -3609,8 +3613,9 @@ function updateTropicalShoreline(t){
     const edge=20.18-Math.max(0,wet[i]);
     const irregular=.17*Math.sin(x*.51)+.09*Math.sin(x*1.7);
     const u=Math.max(0,Math.min(1,(offset-edge+irregular+.65)/1.3));
-    const dark=1-.19*u*u*(3-2*u);
-    colors.setXYZ(k,dry[k*3]*dark,dry[k*3+1]*dark,dry[k*3+2]*dark);
+    const saturation=u*u*(3-2*u);
+    const mottling=.92+.08*Math.sin(x*2.1+offset*3.7)*Math.sin(offset*2.3-x*.8);
+    colors.setXYZ(k,dry[k*3]*(1-.16*saturation*mottling),dry[k*3+1]*(1-.24*saturation*mottling),dry[k*3+2]*(1-.32*saturation*mottling));
    }
   }
   for(let j=0;j<rows;j++){
@@ -8039,7 +8044,7 @@ function animateWaves(t){
   // smoothly lower coarse radial vertices beneath it, not a jagged cutout.
   const off=wz-coast;
   if(shoreContinuousMesh&&shoreHydro&&Math.abs(wx)<65&&off>15&&off<28){
-   const edge=Math.max(0,Math.min(1,(65-Math.abs(wx))/5,(27-off)/4));
+   const edge=Math.max(0,Math.min(1,(65-Math.abs(wx))/5,(29-off)/7));
    const mask=edge*edge*(3-2*edge);
    const floor=off<=20.18?beachSurfaceHeight(wx,wz):-seabedDepth(wx,wz);
    waterY+=(Math.min(waterY,floor-.025)-waterY)*mask;
@@ -9625,4 +9630,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.22 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.23 -->

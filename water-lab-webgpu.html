@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.50 Local shallow bottom-return optics</title>
+<title>Rift Water Lab · WebGPU 28.14.51 Experimental shallow physical transmission</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.50</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.51</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -416,6 +416,17 @@ function createOceanMaterial(options){
   const visibleBottom=facetVisibility.mul(.92).add(.08).mul(float(1).sub(airFresnel));
   const columnTransmission=float(1).sub(above.mul(float(1).sub(visibleBottom.mul(.78))));
   mat.transmissionNode=materialTransmission.mul(columnTransmission).mul(float(1).sub(wet.mul(interfaceReflectance))).mul(float(1).sub(sculpted));
+  // Opt-in physical scene transmission, spatially limited by the actual wet/dry solver.
+  // Retain opaque rendering and avoid screen-space refraction offsets.
+  if(new URLSearchParams(location.search).has('shoreTransmission')){
+   const shallow=oceanTSL.attribute('shoreFilmOpacity','float').clamp(0,1);
+   const clear=float(1).sub(shallow).mul(above).mul(float(1).sub(airFresnel));
+   const hullDistance=vec2(x,z).sub(oceanTSL.modelWorldMatrix.mul(vec4(0,0,0,1)).xz).length();
+   const hullGuard=oceanTSL.smoothstep(2.5,5.0,hullDistance);
+   mat.transmissionNode=clear.mul(hullGuard).mul(.96);
+   mat.thicknessNode=float(0);
+   mat.userData.shoreTransmission=true;
+  }
   mat.colorNode=materialColor.rgb.mul(float(1).sub(sculpted.mul(.94))).mul(float(1).sub(airFresnel.mul(above).mul(.72)));
   const sun=vec3(16,35,8).normalize(),halfVector=sun.add(v).normalize();
   const nh=microNormal.dot(halfVector).max(0).clamp(0,1);
@@ -1353,7 +1364,7 @@ function updateUndersideOptics(){
   material.envMapIntensity=baseEnv*(1.25-1.15*blend);
   const baseTransmission=.70;
   const baseStrength=Math.min(1.5,waterClarity)*Math.min(1.6,depthRefraction);
-  material.transmission=!surfaceTransmissionTest||opticalMode==='legacy'?0:Math.max(.015,
+  material.transmission=material.userData.shoreTransmission&&opticalMode!=='legacy'?1:!surfaceTransmissionTest||opticalMode==='legacy'?0:Math.max(.015,
     Math.min(.98,baseTransmission*baseStrength*(1+blend*.28*underwaterRefraction)));
   material.attenuationDistance=waterOpticalProfile().distance*
     (1+blend*.22*underwaterTransmission);
@@ -1472,7 +1483,7 @@ function syncWaterDetail(){
   // The base dielectric layer supplies Fresnel reflection (IOR = 1.333).
   // Transmission, reflection and optical attenuation remain independent
   // controls so the user can compare clarity against surface reflection.
-  mat.transmission=physical&&surfaceTransmissionTest?Math.min(.98,.70*Math.min(1.5,waterClarity)*Math.min(1.6,depthRefraction)):0;
+  mat.transmission=physical&&mat.userData.shoreTransmission?1:physical&&surfaceTransmissionTest?Math.min(.98,.70*Math.min(1.5,waterClarity)*Math.min(1.6,depthRefraction)):0;
   mat.ior=WATER_IOR;mat.specularIntensity=1;mat.specularColor.setHex(0xffffff);
   mat.thickness=opticalPath(undersideMode==='enhanced'?underwaterBlend:0);
   if(isNear&&physical&&hullOpticsEnabled&&!hullOpticalThickness)hullOpticalThickness=createHullOpticalThickness();
@@ -8499,7 +8510,7 @@ function animateWaves(t){
   const liquidLift=rcSurfaceOffset(wx,wz);
   const coastalGain=(disturbance!==0||liquidLift!==0)?shorelineWaveFactor(wx,wz):1;
   const bore=sampleShoreBore(wx,wz);
-  if(film&&waterNearMaterial?.userData.shoreFilm){
+  if(film&&(waterNearMaterial?.userData.shoreFilm||waterNearMaterial?.userData.shoreTransmission)){
    const d=beach?bore.depth:Math.max(0,seabedDepth(wx,wz)+wave.height);
    const localDepth=beach?d:d+(bore.depth-d)*bore.weight;
    const f=Math.max(0,Math.min(1,localDepth/1.65));
@@ -10099,4 +10110,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.50 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.51 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.68 Unified caustic receiver physics</title>
+<title>Rift Water Lab · WebGPU 28.14.69 Shared spectral light transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.68</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.69</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -293,6 +293,7 @@ let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,
 const liveOpticsTest=!new URLSearchParams(location.search).has('legacyOptics')&&!new URLSearchParams(location.search).has('captureColor')&&!new URLSearchParams(location.search).has('transmissionProbe');
 const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has('captureColor');
 let liveOpticsFault='';
+let sharedSurfaceSigma=null;
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -331,6 +332,7 @@ function updateColorProbe(t){
    }catch(e){depthProbeFault=String(e?.message||e);}
   }
   if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
+  if(sharedSurfaceSigma)sharedSurfaceSigma.value.set(...sharedTransportSigma());
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
   const shadowAuto=renderer.shadowMap?.autoUpdate;
@@ -367,7 +369,8 @@ function updateColorProbe(t){
       spectralProbeMaterial=new THREE.MeshBasicNodeMaterial({side:THREE.DoubleSide});
       if(waterNearMaterial.positionNode)spectralProbeMaterial.positionNode=waterNearMaterial.positionNode;
       const captured=texture(colorProbeTarget.texture,oceanTSL.screenUV).rgb;
-      const transmission=vec3(.28,.105,.055).mul(path.min(80)).negate().exp();
+      sharedSurfaceSigma=oceanTSL.uniform(new THREE.Vector3(...sharedTransportSigma()));
+      const transmission=sharedSurfaceSigma.mul(path.min(80)).negate().exp();
       const scatter=vec3(.025,.18,.25).mul(vec3(1).sub(transmission));
       spectralProbeMaterial.colorNode=valid.select(captured.mul(transmission).add(scatter),vec3(0));
       spectralProbeMaterial.toneMapped=false;
@@ -385,9 +388,9 @@ function updateColorProbe(t){
       const refractedUV=accepted.select(candidate,screen);
       const refractedZ=accepted.select(displacedZ,sceneZ);
       const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(rayScale).min(80);
-      const trans=vec3(.28,.105,.055).mul(opticalPath).negate().exp();
+      const trans=sharedSurfaceSigma.mul(opticalPath).negate().exp();
       const refracted=texture(colorProbeTarget.texture,refractedUV).rgb.mul(trans).add(vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
-      const fresnel=float(.0204).add(float(.9796).mul(float(1).sub(cosine).pow(5)));
+      const fresnel=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
       // Approximate sky reflection until the shared reflection capture is connected.
       const reflectedRay=positionView.normalize().reflect(normalView);
       const skyBlend=reflectedRay.y.abs().clamp(0,1);
@@ -1649,6 +1652,12 @@ function waterOpticalProfile(){
  const reference=deep?[.18,.46,.82]:[.46,.78,.94];
  return {reference,distance,sigma:reference.map(v=>-Math.log(v)/distance),env:(reflectionMode==='enhanced'?1.12+surfaceGlitter*.56:.75+surfaceGlitter*.55)*reflectionStrength};
 }
+// Shared effective extinction: absorption from the selected water profile plus scattering.
+function sharedTransportSigma(){
+ const p=waterOpticalProfile();
+ const scatter=(atmospherePreset==='coastal'?.055:.018)/Math.max(.4,waterClarity);
+ return p.sigma.map(v=>v+scatter);
+}
 function waterFilmColor(path,profile){
  return profile.sigma.map(v=>Math.exp(-v*Math.max(0,path)));
 }
@@ -2534,8 +2543,8 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   let bitangent=normalize(cross(incident,tangent));
   incident=normalize(incident+radius*(cos(angle)*tangent+sin(angle)*bitangent));
  }
- let ray=refract(incident,normal,1.0/1.333);
- let flatRay=refract(incident,vec3f(0.0,1.0,0.0),1.0/1.333);
+ let ray=refract(incident,normal,1.0/${WATER_IOR});
+ let flatRay=refract(incident,vec3f(0.0,1.0,0.0),1.0/${WATER_IOR});
  let flatShift=flatRay.xz/max(0.15,-flatRay.y);
  let rayShift=ray.xz/max(0.15,-ray.y);
  let travel=max(0.6,depth+elevation);
@@ -2555,7 +2564,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let f=fract(hit);let k=u32(ij.y*i32(N)+ij.x);
  let incidence=clamp(dot(-incident,normal),0.0,1.0);
  // Fresnel transmission, with per-stratum energy normalized by area.
- let fresnel=0.0204+0.9796*pow(1.0-incidence,5.0);
+ let fresnel=${WATER_F0.toFixed(8)}+${(1-WATER_F0).toFixed(8)}*pow(1.0-incidence,5.0);
  let e=exp(-path*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0]);
  if(p[12]>0.5){
   let nearest=vec2i(floor(hit+vec2f(0.5)));
@@ -2607,7 +2616,7 @@ function lightFieldCode(){
  if(cut<0)throw Error('Missing refraction source');
  return causticGPUCode.slice(0,cut).replace(/const N:u32=[^;]+;/,'const N:u32='+LIGHT_N+'u;').replace(/const NF:f32=[^;]+;/,'const NF:f32='+LIGHT_N+'.0;')+`
  let incidence=clamp(dot(-incident,normal),0.0,1.0);
- let fresnel=0.0204+0.9796*pow(1.0-incidence,5.0);
+ let fresnel=${WATER_F0.toFixed(8)}+${(1-WATER_F0).toFixed(8)}*pow(1.0-incidence,5.0);
  let depths=array<f32,${LIGHT_LAYERS}>(${LIGHT_DEPTHS.map(v=>Number.isInteger(v)?v.toFixed(1):String(v)).join(',')});
  for(var layer=0u;layer<${LIGHT_LAYERS}u;layer++){
   let travel=depths[layer]+elevation;
@@ -2696,13 +2705,13 @@ async function initLightGPU(f){
  finally{lightStarting=false;}
 }
 function dispatchLightGPU(f,t,cx,cz,width){
- if(!lightAtlas||lightFault||!underwaterActive)return;
+ if(!lightAtlas||lightFault||(!underwaterActive&&!unifiedReceiverOptics))return;
  if(!lightGPU){void initLightGPU(f);return;}
  const g=lightGPU;
  if(g.owner!==f){lightFault='floor GPU changed';lightControls.value.w=0;return;}
  // Keep the extra resolution local to the existing footprint, with a
  // quality-dependent source budget and a bounded update cadence.
- const rate=g.native?(screenScatteringQuality==='high'?12:screenScatteringQuality==='low'?6:9):(screenScatteringQuality==='high'?8:screenScatteringQuality==='low'?5:6);
+ const rate=!underwaterActive?4:g.native?(screenScatteringQuality==='high'?12:screenScatteringQuality==='low'?6:9):(screenScatteringQuality==='high'?8:screenScatteringQuality==='low'?5:6);
  if(g.pending||t-g.last<1/rate)return;
  const d=g.d,p=new Float32Array(f.p);
  const limit=LIGHT_FINE?(screenScatteringQuality==='high'?160:screenScatteringQuality==='low'?120:144):112;
@@ -2785,7 +2794,8 @@ function dispatchCausticGPU(t){
  if(!Number.isFinite(cx)||!Number.isFinite(cz))return false;
  const hasFFT=fftMix>.001&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
- const a=f.p;a.set([source,cx,cz,width,t,(1-1/1.333)*causticFocus,(atmospherePreset==='coastal'?.10:.045)/Math.max(.4,waterClarity),hasFFT?fftEnergy*waveHeight*fftMix:0]);
+ const sigma=sharedTransportSigma();
+ const a=f.p;a.set([source,cx,cz,width,t,(1-1/WATER_IOR)*causticFocus,sigma[0]*.2126+sigma[1]*.7152+sigma[2]*.0722,hasFFT?fftEnergy*waveHeight*fftMix:0]);
  a[8]=waterFloor?.position.x||0;a[9]=waterFloor?.position.z||0;
  a[10]=refinedPhotonTransport?1:0;a[11]=waveHeight*windRipples;a[12]=antiSpecklePhotons?1:0;a[13]=crestAsymmetry;a[14]=waveChop;a[15]=crossingSwell;
  const waves=waveComponents.concat(opticalRipples);
@@ -10343,4 +10353,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.68 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.69 -->

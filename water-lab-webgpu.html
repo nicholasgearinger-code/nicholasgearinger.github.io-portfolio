@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.12 First-person swimming</title>
+<title>Rift Water Lab · WebGPU 28.14.13 Dedicated swim control</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.12</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.13</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -128,6 +128,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="controls" class="panel">
  <div class="quickBar">
   <button id="modeSwitch" aria-pressed="true">Camera: Chase</button><button id="leaveBoat" type="button">Leave boat</button>
+  <button id="swimButton" type="button" style="grid-column:1 / -1;background:#237c89" aria-label="Enter first-person swimming">Swim</button>
   <button id="pause">Pause</button>
   <button id="settingsToggle" type="button" aria-controls="settingsDrawer" aria-expanded="false">⚙ Settings</button>
  </div>
@@ -7875,7 +7876,7 @@ function animateWaves(t){
 
 function resetBoat(){
  if(!boat)return;
- if(walkMode){walkMode=false;swimMode=false;if(player)player.visible=false;cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('leaveBoat').textContent='Leave boat';}
+ if(walkMode){walkMode=false;swimMode=false;if(player)player.visible=false;cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('leaveBoat').textContent='Leave boat';$('swimButton').hidden=false;}
  boat.position.set(-3.2,.6,-13);
  boat.rotation.set(0,0,0);vy=0;pitchV=0;rollV=0;
  boatHeading=0;boatSpeed=0;rudder=0;driveMode='stop';totalTravel=0;previousBoatHeading=0;turnVelocity=0;wakeSolver?.clear();wakeTrail=[];trailElapsed=0;kelvinPackets.length=0;kelvinClock=kelvinPeak=0;kwReady=false;shadowReady=false;entryEvents.length=0;entryAirQueue.length=0;entryCooldown=entryCount=entryEnergy=entryImpulse=0;
@@ -7919,20 +7920,24 @@ function isWalkableIslandPoint(x,z){
  if(along<0||along>1)return false;
  return Math.abs(x)<=62*islandWidthFactor(along)-.25;
 }
-function setWalkMode(enabled){
+function setWalkMode(enabled,forceSwim=false){
  if(!player||!boat)return;
  if(enabled){
   const coast=islandCoastZ(boat.position.x),gap=boat.position.z-(coast+20);
   const nearBeach=Math.abs(boat.position.x)<=65&&gap<=7.5&&gap>=-2;
-  if(nearBeach){player.position.set(boat.position.x,beachGround(boat.position.x,coast+19.2)+.04,coast+19.2);swimMode=false;}
-  else{const x=boat.position.x+Math.cos(boatHeading)*2.2,z=boat.position.z-Math.sin(boatHeading)*2.2;swimEye=sampleFinalWaterSurface(x,z,clockTime)+.12;player.position.set(x,swimEye-.85,z);swimMode=true;swimVY=0;cameraMode='first';firstYaw=boatHeading;firstPitch=0;$('modeSwitch').textContent='Camera: First person';}
+  if(nearBeach&&!forceSwim){player.position.set(boat.position.x,beachGround(boat.position.x,coast+19.2)+.04,coast+19.2);swimMode=false;}
+  else{let x=boat.position.x+Math.cos(boatHeading)*2.8,z=boat.position.z-Math.sin(boatHeading)*2.8;
+   if(isWalkableIslandPoint(x,z)){x=boat.position.x-Math.cos(boatHeading)*2.8;z=boat.position.z+Math.sin(boatHeading)*2.8;}
+   if(isWalkableIslandPoint(x,z)){x=boat.position.x;z=boat.position.z;}
+   if(isWalkableIslandPoint(x,z)){z=islandCoastZ(x)+21.5;}
+   swimEye=sampleFinalWaterSurface(x,z,clockTime)+.12;player.position.set(x,swimEye-.85,z);swimMode=true;swimVY=0;cameraMode='first';firstYaw=boatHeading;firstPitch=0;$('modeSwitch').textContent='Camera: First person';}
   walkHeading=boatHeading;player.rotation.y=walkHeading;player.visible=true;walkMode=true;boatSpeed=0;setDriveMode('stop');
-  $('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
+  $('swimButton').hidden=true;$('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
  }else{
-  if(Math.hypot(player.position.x-boat.position.x,player.position.z-boat.position.z)>7){$('log').textContent='Walk closer to the boat to board it.';return;}
+  if(Math.hypot(player.position.x-boat.position.x,player.position.z-boat.position.z)>7){$('log').textContent='Swim or walk closer to the boat to board it.';return;}
   walkMode=false;swimMode=false;player.visible=false;walkForward=walkLeft=walkRight=false;if(cameraMode==='first'){cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';}
   boat.position.y=Math.max(.55,oceanHeight(boat.position.x,boat.position.z,clockTime)+.35);vy=0;boatSpeed=0;boatHeading=walkHeading;boat.rotation.y=boatHeading;
-  $('leaveBoat').textContent='Leave boat';$('buoyancyState').textContent='Boat: 4-point floating + sailing';
+  $('swimButton').hidden=false;$('leaveBoat').textContent='Leave boat';$('buoyancyState').textContent='Boat: 4-point floating + sailing';
  }
 }
 function stepPlayer(dt){
@@ -8377,6 +8382,7 @@ function updateCamera(dt){
 }
 $('modeSwitch').onclick=setCameraMode;
 $('leaveBoat').onclick=()=>setWalkMode(!walkMode);
+$('swimButton').onclick=()=>{if(!walkMode)setWalkMode(true,true);};
 // Movement is handled exclusively by the shared joystick and keyboard.
 $('resetCamera').onclick=resetCamera;
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';};
@@ -9294,4 +9300,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.12 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.13 -->

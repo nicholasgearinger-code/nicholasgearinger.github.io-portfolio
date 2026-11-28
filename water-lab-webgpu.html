@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.42 Shared dielectric facet optics</title>
+<title>Rift Water Lab · WebGPU 28.14.43 Multiscale capillary optics and wave thickness</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.42</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.43</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -384,14 +384,18 @@ function createOceanMaterial(options){
   oceanGlintControls=uniform(new THREE.Vector4(0,surfaceGlitter,fineRipple,subsurfaceLight));
   const time=oceanGlintControls.x;
   // Use the same phase and dispersion as the refractive photon solver.
-  let microX=float(0),microZ=float(0);
-  for(const w of opticalMicroRipples){
-   const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(time.mul(w.omega)).add(w.phase);
-   const slope=phase.cos().mul(w.amplitude*12);
-   microX=microX.sub(slope.mul(w.kx));microZ=microZ.sub(slope.mul(w.kz));
-  }
   const n=normalWorld.normalize();
   const viewDistance=cameraPosition.sub(positionWorld).length();
+  // Fade each optical band before it becomes subpixel at grazing angles.
+  const footprint=viewDistance.div(float(.24).add(n.dot(v).abs())).mul(.0035);
+  let microX=float(0),microZ=float(0),unresolved=float(0);
+  for(const w of opticalMicroRipples){
+   const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(time.mul(w.omega)).add(w.phase);
+   const k=Math.hypot(w.kx,w.kz),band=float(1).sub(oceanTSL.smoothstep(.35,1.6,footprint.mul(k)));
+   const slope=phase.cos().mul(w.amplitude*12).mul(band);
+   microX=microX.sub(slope.mul(w.kx));microZ=microZ.sub(slope.mul(w.kz));
+   unresolved=unresolved.add(float(1).sub(band.mul(band)).mul(.5*(w.amplitude*12*k)**2));
+  }
   const detailFade=float(1).sub(oceanTSL.smoothstep(12,65,viewDistance));
   const ripple=oceanGlintControls.z.clamp(0,2).mul(float(.21).sub(sculpted.mul(.045))).mul(detailFade);
   // Wind-aligned capillary slopes with a longer cross-swell modulation.
@@ -422,7 +426,7 @@ function createOceanMaterial(options){
   const microVariance=microX.mul(microX).add(microZ.mul(microZ)).clamp(0,1);
   const wind=oceanRoughnessControls.x.clamp(0,2);
   const physicalRoughness=float(.052).add(wind.mul(.023)).add(slope.mul(.072))
-   .add(microVariance.mul(detailFade).mul(wind).mul(.018))
+   .add(microVariance.mul(detailFade).mul(wind).mul(.018)).add(unresolved.mul(.065).min(.035))
    .add(float(1).sub(detailFade).mul(.055))
    .add(oceanRoughnessControls.y.mul(.022)).clamp(.045,.24);
   mat.roughnessNode=physicalRoughness.add(sculpted.mul(.18)).clamp(.045,.42);
@@ -439,7 +443,9 @@ function createOceanMaterial(options){
   const crest=oceanTSL.smoothstep(.20,1.45,positionWorld.y);
   const backlight=v.dot(sun.negate()).max(0).pow(2.5);
   const wall=oceanTSL.smoothstep(.035,.42,slope);
-  const thinPath=float(.19).add(float(1).sub(crest).mul(1.65)).div(microNormal.dot(sun).abs().max(.22)).min(6);
+  // Optical thickness proxy: elevated steep wave faces transmit through a shorter column.
+  const crestThickness=float(1.8).sub(crest.mul(.95)).sub(wall.mul(crest).mul(.58)).clamp(.20,1.8);
+  const thinPath=crestThickness.div(microNormal.dot(sun).abs().max(.22)).min(6);
   const crestTransmission=vec3(.92,.24,.105).mul(thinPath).negate().exp();
   const thin=crest.mul(backlight).mul(wall).mul(float(1).sub(airFresnel)).mul(oceanGlintControls.w.clamp(0,2)).mul(.22).mul(above);
   // Spectral extinction along the actual eye-to-interface ray, rather than camera depth alone.
@@ -2003,6 +2009,7 @@ const opticalRipples=[
 const opticalMicroRipples=[
  [4.4,2.1,.0048,.42],[-2.8,5.7,.0033,2.7],[6.9,-3.6,.0021,4.3],
  [1.9,8.1,.00135,1.8],[-7.2,5.1,.00111,5.4],
+ [12.4,-9.8,.00072,2.3],[-8.1,-17.2,.00051,4.8],
  [21.0,9.2,.00042,3.7],[-13.2,29.5,.00025,1.1]
 ].map(([kx,kz,amplitude,phase])=>{
  const k=Math.hypot(kx,kz);
@@ -9972,4 +9979,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.42 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.43 -->

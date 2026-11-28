@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.10 Alongshore flow and coastal obstacles</title>
+<title>Rift Water Lab · WebGPU 28.14.11 Integrated shoreline surface and wet sand</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.10</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.11</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3196,7 +3196,7 @@ function setupContinuousFloor(mat,detail){
 // Curved tropical cove: a shallow sloping beach, damp sand and a broken
 // foam fringe. The shore sits beyond the local test-water area so it does
 // not interfere with boat physics or the established seabed caustics.
-let shorelineFoamTexture=null,shorelineFoamMaterial=null,shorelineLast=-1,shoreSwashMesh=null,shoreWetMesh=null,shoreBreakerMesh=null;
+let shorelineFoamTexture=null,shorelineFoamMaterial=null,shorelineLast=-1,shoreSwashMesh=null,shoreWetMesh=null,shoreBreakerMesh=null,shoreSandMesh=null;
 // Shared shoreline profile keeps the beach, terrain and hull boundary aligned.
 function islandCoastZ(x){
  return -39+(x*x)/155+1.05*Math.sin(x*.105)+.42*Math.sin(x*.235+1.1);
@@ -3233,8 +3233,9 @@ function createTropicalShoreline(){
  };
  const sandMat=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.92,metalness:0});
  const sand=new THREE.Color(0xf1dfb8),warm=new THREE.Color(0xe8d1a7);
- buildBand(.18,20,(x,v,z)=>beachSurfaceHeight(x,z),
-  (x,v)=>sand.clone().lerp(warm,Math.max(0,Math.min(.32,.12+.12*Math.sin(x*.11+v*8)))),sandMat);
+ shoreSandMesh=buildBand(.18,20.18,(x,v,z)=>beachSurfaceHeight(x,z),
+  (x,v)=>sand.clone().lerp(warm,Math.max(0,Math.min(.45,.17+.12*Math.sin(x*.11+v*8)+.07*Math.sin(x*.83+v*27)))),sandMat);
+ shoreSandMesh.userData.dryColors=Float32Array.from(shoreSandMesh.geometry.attributes.color.array);
  const wetMat=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.27,metalness:.03});
  const wetA=new THREE.Color(0x9b9b7d),wetB=new THREE.Color(0xc3b38d);
  shoreWetMesh=buildBand(18.9,20.35,(x,v)=>.018+v*.018,
@@ -3253,6 +3254,9 @@ function createTropicalShoreline(){
  shorelineFoamMaterial=new THREE.MeshBasicMaterial({map:shorelineFoamTexture,transparent:true,opacity:.58,depthWrite:false,side:THREE.DoubleSide});
  shoreSwashMesh=buildBand(19.65,20.75,(x,v)=>.045+v*.012,
   ()=>new THREE.Color(0xffffff),shorelineFoamMaterial);
+ // Remove the fixed white ribbon and opaque wet-sand overlay.
+ // Wetness is now painted into the actual beach material.
+ shoreSwashMesh.visible=false;shoreWetMesh.visible=false;
  // A separate surface-following surf band displays simulated breaker energy.
  const surfMat=new THREE.MeshBasicMaterial({color:0xe4f9f3,vertexColors:true,transparent:true,opacity:.72,depthWrite:false,side:THREE.DoubleSide});
  shoreBreakerMesh=buildBand(18.18,28.18,(x,v)=>.04,()=>new THREE.Color(0xffffff),surfMat);
@@ -3356,7 +3360,7 @@ function initShoreHydro(){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
   for(let j=0;j<SHORE_CELLS;j++){
    const z=coast+SHORE_INNER+(j+.5)*SHORE_DZ,k=c*SHORE_CELLS+j;
-   bed[k]=z<=coast+20.18?beachSurfaceHeight(x,z)-.025:-seabedDepth(x,z);
+   bed[k]=z<=coast+20.18?beachSurfaceHeight(x,z):-seabedDepth(x,z);
    // Join the wet/dry beach to the submerged shelf without a bed step.
    if(z>coast+20.18){
     const f=Math.min(1,(z-coast-20.18)/1.5);
@@ -3477,7 +3481,7 @@ function stepShoreHydro(t){
 // of the bore front. Shared by the rendered surface and waterline sampler.
 const shoreSurfaceSample={height:0,sx:0,sz:0,foam:0,weight:0};
 function sampleShoreBore(x,z,out=shoreSurfaceSample){
- out.height=out.sx=out.sz=out.foam=out.weight=0;
+ out.height=out.sx=out.sz=out.foam=out.weight=out.depth=0;
  const a=shoreHydro;if(!a||Math.abs(x)>=65)return out;
  const d=z-islandCoastZ(x)-SHORE_INNER;
  if(d<0||d>=SHORE_CELLS*SHORE_DZ)return out;
@@ -3489,8 +3493,10 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  const mix4=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;
  const foam=mix4(a.breaker),depth=mix4(a.h);
  const edge=Math.min(1,(65-Math.abs(x))/6,d/1.5,(SHORE_CELLS*SHORE_DZ-d)/2.5);
- const wet=Math.min(1,depth/.018);
- out.weight=Math.max(0,edge)*wet*(.78+.22*foam);
+ const wet=Math.min(1,depth/.012);
+ const e=Math.max(0,edge);
+ out.weight=e*e*(3-2*e)*wet*(.86+.14*foam);
+ out.depth=depth;
  out.height=near+(far-near)*g;
  out.sz=(far-near)/SHORE_DZ;
  out.sx=((h1-h0)*(1-g)+(h3-h2)*g)*(SHORE_COLUMNS-1)/130-out.sz*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
@@ -3513,6 +3519,17 @@ function updateTropicalShoreline(t){
   flow+=velocity;
   wet[i]=Math.max(runup,wet[i]-.009);
   const front=20.18-runup;
+  if(shoreSandMesh){
+   const colors=shoreSandMesh.geometry.attributes.color,positions=shoreSandMesh.geometry.attributes.position,dry=shoreSandMesh.userData.dryColors;
+   for(let j=0;j<rows;j++){
+    const k=j*stride+i,offset=positions.getZ(k)-coast;
+    const edge=20.18-Math.max(0,wet[i]);
+    const irregular=.17*Math.sin(x*.51)+.09*Math.sin(x*1.7);
+    const u=Math.max(0,Math.min(1,(offset-edge+irregular+.65)/1.3));
+    const dark=1-.27*u*u*(3-2*u);
+    colors.setXYZ(k,dry[k*3]*dark,dry[k*3+1]*dark,dry[k*3+2]*dark);
+   }
+  }
   for(let j=0;j<rows;j++){
    const k=j*stride+i,v=j/(rows-1);
    const z=coast+front+(v-.12)*(.75+.35*Math.min(1,Math.abs(velocity)));
@@ -3521,7 +3538,7 @@ function updateTropicalShoreline(t){
    w.setXYZ(k,x,beachSurfaceHeight(x,wz)+.004,wz);
   }
  }
- p.needsUpdate=true;w.needsUpdate=true;
+ if(shoreSandMesh)shoreSandMesh.geometry.attributes.color.needsUpdate=true;
  if(shoreBreakerMesh){
   const bp=shoreBreakerMesh.geometry.attributes.position,bc=shoreBreakerMesh.geometry.attributes.color;
   for(let j=0;j<rows;j++)for(let i=0;i<stride;i++){
@@ -3531,9 +3548,11 @@ function updateTropicalShoreline(t){
    const id=c*SHORE_CELLS+Math.max(0,cell),h=hydro.h[id];
    const eta=h+hydro.bed[id];
    const bore=sampleShoreBore(x,z);
-   const alpha=bore.foam*Math.min(1,h/.018)*Math.sin(Math.PI*j/(rows-1))**.5;
-   const base=waveField(x,z,t).height;
-   bp.setXYZ(k,x,base+(bore.height-base)*bore.weight+.009,z);
+   const breakup=.68+.32*Math.sin(x*5.1+z*7.3+t*.8)*Math.sin(z*3.7-x*2.1);
+   const alpha=bore.foam*Math.min(1,h/.025)*bore.weight*breakup;
+   // The foam follows the same reconstructed surface without evaluating
+   // the full FFT/wake stack for every foam vertex.
+   bp.setXYZ(k,x,bore.height+.006,z);
    bc.setXYZW(k,.92,.98,1,alpha);
   }
   bp.needsUpdate=true;bc.needsUpdate=true;
@@ -9246,4 +9265,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.10 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.11 -->

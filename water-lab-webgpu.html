@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.47 Connected coastal breaker dynamics</title>
+<title>Rift Water Lab · WebGPU 28.14.48 Transparent shore films and open backwash</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.47</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.48</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -333,6 +333,8 @@ function createOceanMaterial(options){
   const {uniform,float,vec2,vec3,vec4,normalWorld,cameraPosition,positionWorld,materialTransmission,materialEmissive,materialColor}=oceanTSL;
   if(!oceanAngleBlend){oceanAngleBlend=uniform(0);oceanAngleDepth=uniform(0);}
   mat=new THREE.MeshPhysicalNodeMaterial(options);
+  // Thin swash uses direct scene blending, not refractive scene capture (avoids hull ghosting).
+  if(!new URLSearchParams(location.search).has('opaqueShore')){mat.opacityNode=oceanTSL.attribute('shoreFilmOpacity','float').clamp(.015,1);mat.transparent=true;mat.userData.shoreFilm=true;}
   setupUnderwaterMirror();
   const v=cameraPosition.sub(positionWorld).normalize();
   const cosine=normalWorld.normalize().dot(v).abs().clamp(0,1);
@@ -1480,7 +1482,7 @@ function syncWaterDetail(){
   mat.attenuationColor.copy(absorption);
   // The single ocean interface must participate in scene depth, including the underwater composite.
   mat.depthWrite=true;
-  mat.transparent=false;
+  mat.transparent=physical&&!!mat.userData.shoreFilm;
   mat.color.setHex(physical?0x9ccdcc:0x168f90);
   mat.vertexColors=true;
   mat.side=THREE.DoubleSide;
@@ -3512,9 +3514,13 @@ function stepShoreHydro(t){
      a.fh[j]=0;a.fq[j]=4.905*(a.solid[l]?a.h[r]**2:a.h[l]**2);continue;
     }
     const hl=Math.max(0,a.h[l]+bl-b);
-    const hr=j===N?Math.max(0,a.forcing[c]-b):Math.max(0,a.h[r]+br-b);
     const ul=a.h[l]>.001?Math.max(-2,Math.min(2,a.q[l]/a.h[l])):0;
-    const ur=j===N?Math.max(-2.2,Math.min(2.2,a.incident[c]+.45*ul)):(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
+    // Characteristic open boundary: impose incoming swell while allowing outgoing backwash to escape.
+    const impedance=Math.sqrt(9.81/Math.max(.18,-bl));
+    const outgoing=ul+impedance*(a.h[l]+bl),incoming=-2*impedance*a.forcing[c];
+    const etaGhost=Math.max(-Math.max(.03,-bl)*.85,Math.min(.9,(outgoing-incoming)/(2*impedance)));
+    const hr=j===N?Math.max(0,etaGhost-b):Math.max(0,a.h[r]+br-b);
+    const ur=j===N?Math.max(-2.2,Math.min(2.2,(outgoing+incoming)*.5)):(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
     const speed=Math.max(Math.abs(ul)+Math.sqrt(9.81*hl),Math.abs(ur)+Math.sqrt(9.81*hr));
     a.fh[j]=.5*(hl*ul+hr*ur-speed*(hr-hl));
     a.fq[j]=.5*(hl*ul*ul+hr*ur*ur+4.905*(hl*hl+hr*hr)-speed*(hr*ur-hl*ul));
@@ -3546,8 +3552,8 @@ function stepShoreHydro(t){
     const gas=(a.air[k]*(1-adv)+a.air[upstream]*adv);
     a.nextAir[k]=nh<.003?0:Math.min(1,gas*Math.exp(-dt*(.55+.22/Math.max(.06,nh)))+onset*dt*2.8);
     a.nextBreaker[k]=Math.min(1,a.nextBreaker[k]+gas*dt*.45);
-    q*=Math.exp(-dt*(.48+1.65/(1+32*nh)+2.6*onset));
-    if(nh<.0015)q=0;else{const cap=Math.min(2.8,1.4*Math.sqrt(9.81*Math.max(.035,nh)));q=Math.max(-cap*nh,Math.min(cap*nh,q));}
+    q*=Math.exp(-dt*(.32+1.15/(1+32*nh)+2.6*onset));
+    if(nh<.0008)q=0;else{const cap=Math.min(2.8,1.65*Math.sqrt(9.81*Math.max(.025,nh)));q=Math.max(-cap*nh,Math.min(cap*nh,q));}
     a.nextH[k]=nh;a.nextQ[k]=q;a.nextP[k]=a.p[k];
    }
   }
@@ -4041,6 +4047,7 @@ function makeSurface(){
  nearBase=Float32Array.from(nearGeometry.attributes.position.array);
  nearColorData=new Float32Array(nearBase.length);
  nearGeometry.setAttribute('color',new THREE.BufferAttribute(nearColorData,3));
+ const film=new Float32Array(nearBase.length/3);film.fill(1);nearGeometry.setAttribute('shoreFilmOpacity',new THREE.BufferAttribute(film,1).setUsage(THREE.DynamicDrawUsage));
  if(!surfaceNormalMap)surfaceNormalMap=createWaveNormalMap();
  if(!surfaceFineNormalMap)surfaceFineNormalMap=createWaveNormalMap(true);
  if(!thicknessTexture)createThicknessMap();
@@ -8431,6 +8438,7 @@ function animateWaves(t){
  if(water!==nearWater){geometry.attributes.position.needsUpdate=true;geometry.attributes.normal.needsUpdate=true;geometry.attributes.color.needsUpdate=true;}
  const arr=nearGeometry.attributes.position.array;
  const nearNormals=nearGeometry.attributes.normal.array;
+ const filmAttribute=nearGeometry.attributes.shoreFilmOpacity,film=filmAttribute?.array;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
  // Static coastal phase and bathymetry are independent of wave time.
@@ -8446,6 +8454,7 @@ function animateWaves(t){
  for(let i=0;i<arr.length;i+=3){
   const px=nearBase[i],pz=nearBase[i+2];
   const x=px+cx,z=pz+cz;
+  if(film)film[i/3]=1;
   if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
   if(meshData.gpuTintReady)meshData.gpuTintReady[i/3]=0;
   let cached=coastCache[i/3];
@@ -8469,12 +8478,20 @@ function animateWaves(t){
   const liquidLift=rcSurfaceOffset(wx,wz);
   const coastalGain=(disturbance!==0||liquidLift!==0)?shorelineWaveFactor(wx,wz):1;
   const bore=sampleShoreBore(wx,wz);
+  if(film&&waterNearMaterial?.userData.shoreFilm){
+   const d=beach?bore.depth:Math.max(0,seabedDepth(wx,wz)+wave.height);
+   const localDepth=beach?d:d+(bore.depth-d)*bore.weight;
+   const f=Math.max(0,Math.min(1,localDepth/1.65));
+   const opacity=.045+.955*(f*f*(3-2*f));
+   const aeration=Math.min(.88,(bore.foam*.65+bore.air*.28)*bore.weight*foamStrength);
+   film[i/3]=Math.min(1,opacity+(1-opacity)*aeration);
+  }
   let waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight);
   // The wet/dry intersection belongs to the single ocean surface.
   if(beach){
    // Terrain intersection follows the actual wet/dry depth. Keep dry
    // vertices just beneath the sand so adjacent wet triangles can run up.
-   waterY=ground+(bore.depth>.0015?bore.depth:-.004);
+   waterY=ground+(bore.depth>.0008?bore.depth:-.004);
   }
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight;wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight;
   // Hide water wherever the fixed island/beach surface is above the wave.
@@ -8555,6 +8572,7 @@ function animateWaves(t){
  for(const a of [nearGeometry.attributes.position,nearGeometry.attributes.normal]){a.clearUpdateRanges();if(firstGPU>0)a.addUpdateRange(0,firstGPU*3);}
  nearGeometry.attributes.position.needsUpdate=true;
  nearGeometry.attributes.color.needsUpdate=true;
+ if(filmAttribute)filmAttribute.needsUpdate=true;
  nearGeometry.attributes.normal.needsUpdate=true;
 }
 
@@ -10060,4 +10078,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.47 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.48 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.7 Unified shallow receiver caustics</title>
+<title>Rift Water Lab · WebGPU 28.13.8 Multiresolution receiver optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.8</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1625,7 +1625,8 @@ function createUnderwaterReceiver(options){
    }
   }
   if(field){
-   const sharedWeight=field.mask.mul(.94);
+   // The coarse volume atlas supplies broad continuity, not fine receiver detail.
+   const sharedWeight=field.mask.mul(.24);
    light=light.mul(float(1).sub(sharedWeight)).add(sharedReceiverPhotons(field,positionWorld).mul(sharedWeight));
   }
   // Refracted sunlight is closer to vertical than the incident air ray.
@@ -1675,7 +1676,7 @@ function createUnderwaterReceiver(options){
    const depthConfidence=height.mul(-.16).exp().mul(.65).add(.35);
    const facing=receiverCos.add(.65).div(1.65).clamp(0,1).pow(.8);
    const transport=visibility.mul(.45).add(.55).mul(solid.max(facing.mul(.50)));
-   const wet=smoothstep(-.03,.18,surface.sub(positionWorld.y));
+   const wet=smoothstep(.04,.24,surface.sub(positionWorld.y));
    const projectedLight=vec3(.98,1,1).mul(shape).mul(depthConfidence).mul(facing).mul(transport).mul(wet).mul(spectralTint).mul(u.controls.y);
    irradiance=irradiance.mul(1.28).add(projectedLight.mul(1.65));
    if(reefMicrostructure){
@@ -1689,7 +1690,9 @@ function createUnderwaterReceiver(options){
   }
   const receiverDepth=surface.sub(positionWorld.y).max(0);
   const shallowFocus=float(1).sub(smoothstep(1.2,4,receiverDepth));
-  irradiance=irradiance.max(vec3(0)).mul(shallowFocus.mul(.35).add(1)).mul(float(1).sub(smoothstep(3,8,receiverDepth)));
+  // Conservative receiver waterline gate: suppress light on exposed deck and rock faces.
+  const receiverWet=smoothstep(.035,.22,surface.sub(positionWorld.y)).mul(smoothstep(.015,.12,positionWorld.y.negate()));
+  irradiance=irradiance.max(vec3(0)).mul(shallowFocus.mul(.12).add(1)).mul(float(1).sub(smoothstep(3,8,receiverDepth))).mul(receiverWet);
   mat=new THREE.MeshStandardNodeMaterial(options);
   if(directionalObjectLight){
    // Diffuse response follows receiver albedo. A restrained view-dependent
@@ -1714,9 +1717,9 @@ function createUnderwaterReceiver(options){
    const eyeWet=smoothstep(.02,.45,oceanTSL.cameraPosition.y.negate());
    const extinction=vec3(.155,.058,.031).mul(u.controls.w.max(0)).add(vec3(.026)).div(u.controls.z.max(.4));
    const transport=extinction.mul(receiverPath.negate()).exp();
-   const rayMix=eyeWet.mul(submerged);
+   const rayMix=eyeWet.mul(receiverWet);
    const transmitted=vec3(1).sub(vec3(1).sub(transport).mul(rayMix));
-   const immersedLight=ambient.add(solar).mul(materialColor.rgb.mul(.85).add(vec3(.15))).add(reflected).mul(submerged).mul(transmitted);
+   const immersedLight=ambient.add(solar).mul(materialColor.rgb.mul(.85).add(vec3(.15))).add(reflected).mul(receiverWet).mul(transmitted);
    mat.emissiveNode=materialEmissive.add(irradiance.mul(diffuse.mul(1.35).add(vec3(spec))).mul(transmitted)).add(immersedLight);
    mat.colorNode=materialColor.rgb.mul(transmitted);
   }else mat.emissiveNode=materialEmissive.add(irradiance.mul(materialColor.rgb.mul(.40).add(vec3(.60))));
@@ -3077,13 +3080,13 @@ function setupContinuousFloor(mat,detail){
   const focusedLight=light.max(vec3(0)).mul(structure.mul(.24).add(.22)).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(1.05)).min(vec3(1.55));
   let shapedLight=light.mul(float(1).sub(nearShore.mul(.45))).add(focusedLight.mul(nearShore.mul(.45)));
   if(mat.userData.floorPhotonValid){
-   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.78);
-   const deposited=local.rgb.mul(1.65);
+   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.65);
+   const deposited=local.rgb.mul(1.25);
    shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
   }
   const sharedField=sampleLightField(positionWorld);
   if(sharedField){
-   const weight=sharedField.mask.mul(.94);
+   const weight=sharedField.mask.mul(.18);
    shapedLight=shapedLight.mul(float(1).sub(weight)).add(sharedReceiverPhotons(sharedField,positionWorld).mul(weight));
   }
   const litCaustic=shapedLight.mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
@@ -8945,4 +8948,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.13.8 -->

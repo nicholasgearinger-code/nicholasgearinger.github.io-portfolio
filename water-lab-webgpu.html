@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.17 Third-person swimming transitions</title>
+<title>Rift Water Lab · WebGPU 28.14.18 Solid island and camera collision</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.17</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.18</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3311,11 +3311,16 @@ function createIslandLandmass(){
  for(let i=nx-1;i>=0;i--)perimeter.push(nz*stride+i);
  for(let j=nz-1;j>0;j--)perimeter.push(j*stride);
  const sideP=[],sideI=[];
- for(const k of perimeter){sideP.push(positions[k*3],positions[k*3+1],positions[k*3+2],positions[k*3],-8,positions[k*3+2]);}
+ for(const k of perimeter){sideP.push(positions[k*3],positions[k*3+1],positions[k*3+2],positions[k*3],-12,positions[k*3+2]);}
  for(let i=0;i<perimeter.length;i++){const a=i*2,b=((i+1)%perimeter.length)*2;sideI.push(a,b,a+1,b,b+1,a+1);}
  const sideG=new THREE.BufferGeometry();sideG.setAttribute('position',new THREE.Float32BufferAttribute(sideP,3));sideG.setIndex(sideI);sideG.computeVertexNormals();
  const sides=new THREE.Mesh(sideG,new THREE.MeshStandardMaterial({color:0x555f58,roughness:1,side:THREE.DoubleSide}));
  sides.name='Island submerged rock skirt';scene.add(sides);
+ // Close the underside with the same triangulation as the terrain top.
+ const bottomP=Float32Array.from(positions);for(let i=1;i<bottomP.length;i+=3)bottomP[i]=-12;
+ const bottomI=[];for(let i=0;i<indices.length;i+=3)bottomI.push(indices[i],indices[i+2],indices[i+1]);
+ const bottomG=new THREE.BufferGeometry();bottomG.setAttribute('position',new THREE.BufferAttribute(bottomP,3));bottomG.setIndex(bottomI);bottomG.computeVertexNormals();
+ const bottom=new THREE.Mesh(bottomG,sides.material);bottom.name='Solid island base';scene.add(bottom);
  // Low-poly boulders break up the beach-to-headland transition.
  const rockMat=new THREE.MeshStandardMaterial({color:0x777b70,roughness:.94});
  let seed=7319;const rand=()=>{seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
@@ -7736,6 +7741,29 @@ function oceanFoamSupport(x,z){
  return a*a*(3-2*a);
 }
 
+// Remove triangles wholly inside the solid island from the moving
+// radial water mesh. Retain a coastal margin for genuine shallow swash.
+function updateIslandWaterExclusion(geo,baseCoords,cx,cz){
+ if(!geo?.index||!baseCoords)return;
+ const data=geo.userData;
+ if(data.islandMaskX!==undefined&&Math.hypot(cx-data.islandMaskX,cz-data.islandMaskZ)<.65)return;
+ data.islandMaskX=cx;data.islandMaskZ=cz;
+ const original=data.unmaskedOceanIndices||(data.unmaskedOceanIndices=geo.index.array.slice());
+ const vertexCount=baseCoords.length/3;
+ const inside=data.islandInterior||(data.islandInterior=new Uint8Array(vertexCount));
+ for(let i=0;i<vertexCount;i++){
+  const x=baseCoords[i*3]+cx,z=baseCoords[i*3+2]+cz;
+  inside[i]=Math.abs(x)<64&&islandContainsWorldPoint(x,z)&&z<islandCoastZ(x)+17.5&&islandShoreDistance(x,z)<-1.1?1:0;
+ }
+ const target=geo.index.array;let n=0;
+ for(let i=0;i<original.length;i+=3){
+  const a=original[i],b=original[i+1],c=original[i+2];
+  if(inside[a]&&inside[b]&&inside[c])continue;
+  target[n++]=a;target[n++]=b;target[n++]=c;
+ }
+ // Preserve capacity and original topology for later camera movement.
+ target.fill(0,n);geo.index.needsUpdate=true;geo.setDrawRange(0,n);
+}
 function animateWaves(t){
  if(!boat)return;
  refreshSpectralLUT();rebuildWaveShadows(t);rcAdvanceHeight(t);
@@ -7751,6 +7779,8 @@ function animateWaves(t){
  const cx=boat.position.x,cz=boat.position.z;
  water.position.set(cx,0,cz);
  nearWater.position.set(cx,0,cz);
+ updateIslandWaterExclusion(nearGeometry,nearBase,cx,cz);
+ if(water!==nearWater)updateIslandWaterExclusion(geometry,base,cx,cz);
  updateOffshoreGPU(t,cx,cz);
  const offshoreTint=offshoreGPU&&t-offshoreGPU.lastTint>=.25;if(offshoreTint)offshoreGPU.lastTint=t;
  const farArr=geometry.attributes.position.array;
@@ -7958,13 +7988,14 @@ function stepPlayer(dt){
  const response=1-Math.exp(-dt*(swimMode?(moving?5:4):(moving?12:16)));
  playerVX+=(tx-playerVX)*response;playerVZ+=(tz-playerVZ)*response;
  const nx=player.position.x+playerVX*dt,nz=player.position.z+playerVZ*dt;
- const land=isWalkableIslandPoint(nx,nz);
+ const land=islandContainsWorldPoint(nx,nz);
  const surface=sampleFinalWaterSurface(nx,nz,clockTime),floor=-seabedDepth(nx,nz);
  const ground=land?beachGround(nx,nz):floor;
  const wasSwimming=swimMode;
  // Use a small depth hysteresis to avoid alternating modes at the waterline.
  const depth=surface-ground;
- swimMode=!land||depth>(wasSwimming?.35:.60);
+ swimMode=!land||(land&&ground<surface-.35&&depth>(wasSwimming?.35:.60));
+ if(land&&!swimMode&&wasSwimming){swimEye=ground+1.62;swimVY=0;}
  if(swimMode){
   if(!wasSwimming){swimEye=surface+.12;swimVY=0;if(!first)orbitPitch=0;}
   const target=f*Math.sin(pitch)*speed;
@@ -8392,12 +8423,30 @@ function bindCameraGestures(surface){
  },{passive:false});
 }
 let islandNavDirection;
+// Solid terrain is distinct from the water surface: swimmers can dive
+// outside the island but the camera must never travel through land.
+function cameraTerrainFloor(x,z){
+ if(islandContainsWorldPoint(x,z))return beachGround(x,z);
+ return -seabedDepth(x,z);
+}
+function cameraPathClear(ax,ay,az,bx,by,bz){
+ const length=Math.hypot(bx-ax,by-ay,bz-az),steps=Math.max(1,Math.ceil(length/.35));
+ for(let i=1;i<=steps;i++){
+  const f=i/steps,x=ax+(bx-ax)*f,y=ay+(by-ay)*f,z=az+(bz-az)*f;
+  if(y<cameraTerrainFloor(x,z)+.24)return Math.max(0,(i-1)/steps-.02);
+  for(const o of surfaceFoamObjects){
+   const rx=o.x+(waterFloor?.position.x||0),rz=o.z+(waterFloor?.position.z||0);
+   if(y<o.top+.20&&Math.hypot(x-rx,z-rz)<o.r+.22)return Math.max(0,(i-1)/steps-.02);
+  }
+ }
+ return 1;
+}
 function updateCamera(dt){
  if(!islandNavDirection)islandNavDirection=new THREE.Vector3();
  if(!boat)return;
  if(player)player.visible=walkMode&&cameraMode!=='first';
  if(walkMode&&player&&cameraMode==='first'){
-  const y=swimMode?swimEye:player.position.y+1.62;
+  const y=Math.max(swimMode?swimEye:player.position.y+1.62,cameraTerrainFloor(player.position.x,player.position.z)+.30);
   camera.position.set(player.position.x,y,player.position.z);
   const cp=Math.cos(firstPitch);
   camera.lookAt(camera.position.x-Math.sin(firstYaw)*cp,y+Math.sin(firstPitch),camera.position.z-Math.cos(firstYaw)*cp);return;
@@ -8416,8 +8465,16 @@ function updateCamera(dt){
  const cz=cameraTarget.z+Math.cos(angle)*horizontal;
  const camFollow=1-Math.exp(-Math.max(dt,.001)*6.5);
  // Terrain height functions use world coordinates, not translated mesh coordinates.
- const floorY=-seabedDepth(cx,cz);
- camera.position.lerp(new THREE.Vector3(cx,Math.max(cy,floorY+(walkMode&&swimMode?.35:1.25)),cz),camFollow);
+ const ax=desired.x,az=desired.z,ay=Math.max(desired.y,cameraTerrainFloor(ax,az)+.32);
+ const endY=Math.max(cy,-seabedDepth(cx,cz)+.35);
+ const safe=cameraPathClear(ax,ay,az,cx,endY,cz);
+ const tx=ax+(cx-ax)*safe,ty=ay+(endY-ay)*safe,tz=az+(cz-az)*safe;
+ camera.position.lerp(new THREE.Vector3(tx,ty,tz),camFollow);
+ // Validate the smoothed position too; smoothing must not cut corners.
+ const actual=cameraPathClear(ax,ay,az,camera.position.x,camera.position.y,camera.position.z);
+ if(actual<1)camera.position.set(ax+(camera.position.x-ax)*actual,ay+(camera.position.y-ay)*actual,az+(camera.position.z-az)*actual);
+ camera.position.y=Math.max(camera.position.y,cameraTerrainFloor(camera.position.x,camera.position.z)+.25);
+ cameraTarget.y=Math.max(cameraTarget.y,cameraTerrainFloor(cameraTarget.x,cameraTarget.z)+.25);
  camera.lookAt(cameraTarget.x,cameraTarget.y,cameraTarget.z);
 }
 $('modeSwitch').onclick=setCameraMode;
@@ -9340,4 +9397,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.17 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.18 -->

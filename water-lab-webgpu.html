@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.9 Coupled surf bores and whitewater</title>
+<title>Rift Water Lab · WebGPU 28.14.10 Alongshore flow and coastal obstacles</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.9</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.10</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3365,11 +3365,26 @@ function initShoreHydro(){
    h[k]=Math.max(0,-bed[k]);
   }
  }
- return {h,q,bed,breaker:new Float32Array(n),nextBreaker:new Float32Array(n),nextH:new Float32Array(n),nextQ:new Float32Array(n),fh:new Float32Array(SHORE_CELLS+1),fq:new Float32Array(SHORE_CELLS+1),forcing:new Float32Array(SHORE_COLUMNS),front:new Float32Array(SHORE_COLUMNS),speed:new Float32Array(SHORE_COLUMNS),last:NaN};
+ return {h,q,bed,p:new Float32Array(n),nextP:new Float32Array(n),solid:new Uint8Array(n),breaker:new Float32Array(n),nextBreaker:new Float32Array(n),nextH:new Float32Array(n),nextQ:new Float32Array(n),fh:new Float32Array(SHORE_CELLS+1),fq:new Float32Array(SHORE_CELLS+1),forcing:new Float32Array(SHORE_COLUMNS),front:new Float32Array(SHORE_COLUMNS),speed:new Float32Array(SHORE_COLUMNS),last:NaN};
 }
 function stepShoreHydro(t){
  const a=shoreHydro||(shoreHydro=initShoreHydro()),N=SHORE_CELLS;
  const elapsed=Number.isFinite(a.last)?Math.min(.075,Math.max(0,t-a.last)):.025;
+ // Rebuild the obstacle mask when the actual reef test subjects change.
+ const rockKey=surfaceFoamObjects.map(o=>[o.x,o.z,o.r].join(':')).join('|');
+ if(a.rockKey!==rockKey){
+  a.rockKey=rockKey;a.solid.fill(0);
+  for(let c=0;c<SHORE_COLUMNS;c++){
+   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
+   for(let j=0;j<N;j++){
+    const z=coast+SHORE_INNER+(j+.5)*SHORE_DZ,k=c*N+j;
+    for(const o of surfaceFoamObjects){
+     if(o.top>0&&((x-o.x)/Math.max(.15,o.r))**2+((z-o.z)/Math.max(.15,o.r*.85))**2<.72){a.solid[k]=1;break;}
+    }
+    if(a.solid[k]){a.h[k]=a.q[k]=a.p[k]=a.breaker[k]=0;}
+   }
+  }
+ }
  a.last=t;
  for(let c=0;c<SHORE_COLUMNS;c++){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
@@ -3383,6 +3398,9 @@ function stepShoreHydro(t){
    for(let j=1;j<=N;j++){
     const l=base+j-1,r=Math.min(base+N-1,l+1);
     const bl=a.bed[l],br=a.bed[r],b=Math.max(bl,br);
+    if(a.solid[l]||(j<N&&a.solid[r])){
+     a.fh[j]=0;a.fq[j]=4.905*(a.solid[l]?a.h[r]**2:a.h[l]**2);continue;
+    }
     const hl=Math.max(0,a.h[l]+bl-b);
     const hr=j===N?Math.max(0,a.forcing[c]-b):Math.max(0,a.h[r]+br-b);
     const ul=a.h[l]>.001?Math.max(-2,Math.min(2,a.q[l]/a.h[l])):0;
@@ -3393,6 +3411,7 @@ function stepShoreHydro(t){
    }
    for(let j=0;j<N;j++){
     const k=base+j,h=a.h[k],b=a.bed[k];
+    if(a.solid[k]){a.nextH[k]=a.nextQ[k]=a.nextP[k]=a.nextBreaker[k]=0;continue;}
     const left=j?Math.max(b,a.bed[k-1]):b,right=j<N-1?Math.max(b,a.bed[k+1]):b;
     const hL=Math.max(0,h+b-left),hR=Math.max(0,h+b-right);
     const fL=j?a.fq[j]+4.905*(h*h-hL*hL):4.905*h*h;
@@ -3409,10 +3428,41 @@ function stepShoreHydro(t){
     a.nextBreaker[k]=Math.min(1,(a.breaker[k]*(1-adv)+a.breaker[upstream]*adv)*Math.exp(-dt*.8)+onset*dt*4);
     q*=Math.exp(-dt*(1.2+3/(1+20*nh)+3.5*onset));
     if(nh<.0015)q=0;else q=Math.max(-2*nh,Math.min(2*nh,q));
-    a.nextH[k]=nh;a.nextQ[k]=q;
+    a.nextH[k]=nh;a.nextQ[k]=q;a.nextP[k]=a.p[k];
    }
   }
-  [a.h,a.nextH]=[a.nextH,a.h];[a.q,a.nextQ]=[a.nextQ,a.q];[a.breaker,a.nextBreaker]=[a.nextBreaker,a.breaker];
+  // Conservative lateral face transfers on the same coastal grid.
+  // Pressure gradients accelerate alongshore momentum; upwind mass,
+  // cross-shore momentum and foam move together between adjacent strips.
+  const dx=130/(SHORE_COLUMNS-1);
+  for(let c=0;c<SHORE_COLUMNS-1;c++)for(let j=0;j<N;j++){
+   const l=c*N+j,r=l+N;
+   if(a.solid[l]||a.solid[r])continue;
+   const hl=a.h[l],hr=a.h[r],etaL=hl+a.bed[l],etaR=hr+a.bed[r];
+   const faceBed=Math.max(a.bed[l],a.bed[r]);
+   const wl=Math.max(0,etaL-faceBed),wr=Math.max(0,etaR-faceBed);
+   const ul=hl>.002?a.p[l]/hl:0,ur=hr>.002?a.p[r]/hr:0;
+   const speed=Math.max(-1.8,Math.min(1.8,(ul+ur)*.5-dt*9.81*(etaR-etaL)/dx));
+   let flux=speed*(speed>0?wl:wr)*dt/dx;
+   flux=Math.max(-a.nextH[r]*.30,Math.min(a.nextH[l]*.30,flux));
+   const donor=flux>=0?l:r,receiver=flux>=0?r:l,amount=Math.abs(flux);
+   const available=Math.max(.002,a.nextH[donor]);
+   const portion=Math.min(.30,amount/available);
+   const cross=a.nextQ[donor]*portion,side=a.nextP[donor]*portion;
+   const foamMass=a.nextBreaker[donor]*amount;
+   const oldReceiver=a.nextH[receiver];
+   a.nextH[donor]-=amount;a.nextH[receiver]+=amount;
+   a.nextQ[donor]-=cross;a.nextQ[receiver]+=cross;
+   a.nextP[donor]-=side;a.nextP[receiver]+=side;
+   a.nextBreaker[receiver]=(a.nextBreaker[receiver]*oldReceiver+foamMass)/Math.max(.002,a.nextH[receiver]);
+   const impulse=-dt*9.81*(etaR-etaL)/dx*.5;
+   a.nextP[l]+=impulse*wl;a.nextP[r]+=impulse*wr;
+  }
+  for(let k=0;k<a.nextH.length;k++){
+   const h=a.nextH[k];
+   a.nextP[k]=h<.002?0:Math.max(-1.8*h,Math.min(1.8*h,a.nextP[k]*Math.exp(-dt*1.8)));
+  }
+  [a.h,a.nextH]=[a.nextH,a.h];[a.q,a.nextQ]=[a.nextQ,a.q];[a.p,a.nextP]=[a.nextP,a.p];[a.breaker,a.nextBreaker]=[a.nextBreaker,a.breaker];
  }
  for(let c=0;c<SHORE_COLUMNS;c++){
   const base=c*N;let front=4,speed=0;
@@ -9196,4 +9246,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.9 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.10 -->

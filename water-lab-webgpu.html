@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.56 Independent scene color capture diagnostics</title>
+<title>Rift Water Lab · WebGPU 28.14.57 Aspect-correct color and depth capture diagnostics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,13 +115,13 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.56</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.57</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
   <div id="frameProfile" style="font-size:11px;line-height:1.4;color:#b5e4e8;margin:4px 0" role="status">Frame profiler: collecting</div>
   <div id="fluidHud" style="font-size:11px;line-height:1.35;color:#a9dce5;margin:4px 0;overflow-wrap:anywhere" role="status">3D fluid: initializing</div>
-  <div id="captureProbeUI" hidden style="font-size:11px;color:#a9e7e6"><span id="captureProbeStatus">Scene color capture: waiting</span> <label><input type="checkbox" id="capturePreview" checked> Preview</label></div>
+  <div id="captureProbeUI" hidden style="font-size:11px;color:#a9e7e6"><span id="captureProbeStatus">Scene color capture: waiting</span> <label><input type="checkbox" id="capturePreview" checked> Preview</label> <select id="captureChannel" aria-label="Capture channel"><option value="color">Color</option><option value="depth">Depth</option></select></div>
   <details id="diagnostics">
    <summary>Diagnostics &amp; performance</summary>
    <div class="diagnosticBody">
@@ -292,19 +292,40 @@ let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,
 // Stage 1: independent scene-color capture. No changes to the ocean material.
 const captureColorTest=new URLSearchParams(location.search).has('captureColor');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
-let colorProbeLast=-100,colorProbeReady=false;
+let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='';
 function updateColorProbe(t){
  if(!captureColorTest||colorProbeFault||!nearWater||!isWebGPU)return;
  const label=$('captureProbeStatus');
  try{
   if(!colorProbeTarget){
    colorProbeTarget=new THREE.RenderTarget(320,180,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
+   if(new URLSearchParams(location.search).has('captureDepth')){
+    colorProbeTarget.depthTexture=new THREE.DepthTexture(320,180,THREE.UnsignedIntType);
+    colorProbeTarget.depthTexture.minFilter=THREE.NearestFilter;
+    colorProbeTarget.depthTexture.magFilter=THREE.NearestFilter;
+   }
    const m=new THREE.MeshBasicNodeMaterial();
    m.colorNode=oceanTSL.texture(colorProbeTarget.texture);
    m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
    colorProbeQuad=new THREE.QuadMesh(m);
   }
   if(t-colorProbeLast<.12)return;
+  const aspect=Math.max(.1,camera.aspect),w=aspect>=1?320:Math.max(96,Math.round(320*aspect)),h=aspect>=1?Math.max(96,Math.round(320/aspect)):320;
+  if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
+  if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
+   try{
+    const {texture,uniform,vec3,screenUV}=oceanTSL;
+    depthProbeClip=uniform(new THREE.Vector2(camera.near,camera.far));
+    const raw=texture(colorProbeTarget.depthTexture,screenUV).r;
+    const n=depthProbeClip.x,f=depthProbeClip.y;
+    const linear=n.mul(f).div(f.sub(raw.mul(f.sub(n))).max(.00001));
+    // Diagnostic only: white near, dark distant, 25 m falloff.
+    const shade=linear.mul(-.04).exp();
+    const dm=new THREE.MeshBasicNodeMaterial();dm.colorNode=vec3(shade);dm.depthTest=false;dm.depthWrite=false;dm.toneMapped=false;
+    depthProbeQuad=new THREE.QuadMesh(dm);
+   }catch(e){depthProbeFault=String(e?.message||e);}
+  }
+  if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
   try{
@@ -317,7 +338,7 @@ function updateColorProbe(t){
    const pending=renderer.render(scene,camera);
    if(pending?.catch)pending.catch(colorProbeFail);
    colorProbeReady=true;colorProbeLast=t;colorProbeFrames++;
-   label.textContent='Scene color capture: '+colorProbeFrames+' frames · 320×180 · ocean excluded';
+   label.textContent='Scene capture: '+colorProbeFrames+' frames · '+colorProbeTarget.width+'×'+colorProbeTarget.height+' · '+(depthProbeFault?'depth error: '+depthProbeFault:depthProbeQuad?'color + depth ready':'color ready');
   }finally{
    renderer.setRenderTarget(previous);
    for(const obj of hidden)obj.visible=true;
@@ -336,11 +357,12 @@ function drawColorProbe(){
  const oldTest=renderer.getScissorTest(),oldClear=renderer.autoClear;
  renderer.getViewport(viewport);renderer.getScissor(scissor);
  try{
-  const size=renderer.getSize(new THREE.Vector2()),w=Math.min(210,size.x*.48),h=w*180/320;
+  const size=renderer.getSize(new THREE.Vector2()),ratio=colorProbeTarget.width/colorProbeTarget.height,h=Math.min(210,size.y*.30),w=Math.min(size.x*.48,h*ratio),previewH=w/ratio;
   renderer.autoClear=false;
-  renderer.setViewport(8,size.y*.45,w,h);
-  renderer.setScissor(8,size.y*.45,w,h);renderer.setScissorTest(true);
-  const pending=colorProbeQuad.render(renderer);if(pending?.catch)pending.catch(colorProbeFail);
+  renderer.setViewport(8,size.y*.45,w,previewH);
+  renderer.setScissor(8,size.y*.45,w,previewH);renderer.setScissorTest(true);
+  const depthSelected=$('captureChannel').value==='depth'&&depthProbeQuad&&!depthProbeFault;
+  const pending=(depthSelected?depthProbeQuad:colorProbeQuad).render(renderer);if(pending?.catch)pending.catch(e=>{if(depthSelected){depthProbeFault=String(e?.message||e);$('captureChannel').value='color';}else colorProbeFail(e);});
  }catch(e){colorProbeFail(e);}
  finally{
   renderer.setViewport(viewport);renderer.setScissor(scissor);renderer.setScissorTest(oldTest);renderer.autoClear=oldClear;
@@ -10210,4 +10232,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.56 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.57 -->

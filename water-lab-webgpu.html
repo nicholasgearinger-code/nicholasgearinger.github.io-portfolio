@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.15 Island-wide coastal wave transition</title>
+<title>Rift Water Lab · WebGPU 28.14.16 Camera-relative exploration movement</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.15</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.16</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -266,7 +266,7 @@ try {
 const $=id=>document.getElementById(id);
 let renderer,scene,camera,water,geometry,base,THREE,boat,player,nearWater,nearGeometry,nearBase,nearColorData,skyDome;
 let walkMode=false,walkHeading=0,walkForward=false,walkLeft=false,walkRight=false;
-let swimMode=false,swimEye=0,swimVY=0,firstPitch=0,firstYaw=0;
+let swimMode=false,swimEye=0,swimVY=0,firstPitch=0,firstYaw=0,playerVX=0,playerVZ=0;
 let joystickX=0,joystickY=0,joystickPointer=null;
 let buoyancyStrength=1,vy=0,pitchV=0,rollV=0,rideDamping=1;
 let boatHeading=0,boatSpeed=0,rudder=0,sailPower=.85,driveMode='stop',steeringLeft=false,steeringRight=false,totalTravel=0,hullPhysics='dynamic',lastHullDrag=0;
@@ -7924,12 +7924,12 @@ function setWalkMode(enabled,forceSwim=false){
    if(isWalkableIslandPoint(x,z)){x=boat.position.x;z=boat.position.z;}
    if(isWalkableIslandPoint(x,z)){z=islandCoastZ(x)+21.5;}
    swimEye=sampleFinalWaterSurface(x,z,clockTime)+.12;player.position.set(x,swimEye-.85,z);swimMode=true;swimVY=0;cameraMode='first';firstYaw=boatHeading;firstPitch=0;$('modeSwitch').textContent='Camera: First person';}
-  walkHeading=boatHeading;player.rotation.y=walkHeading;player.visible=true;walkMode=true;boatSpeed=0;setDriveMode('stop');
+  playerVX=playerVZ=0;walkHeading=boatHeading;player.rotation.y=walkHeading;player.visible=true;walkMode=true;boatSpeed=0;setDriveMode('stop');
   $('swimButton').hidden=true;$('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
  }else{
   // Instant return from any depth or distance; leave the boat at its
   // original world position and preserve its sailing heading.
-  walkMode=false;swimMode=false;swimVY=0;player.visible=false;walkForward=walkLeft=walkRight=false;
+  walkMode=false;swimMode=false;swimVY=0;playerVX=playerVZ=0;player.visible=false;walkForward=walkLeft=walkRight=false;
   releaseJoystick();pressed.clear();setDriveMode('stop');
   cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('modeSwitch').setAttribute('aria-pressed','true');
   boat.position.y=Math.max(.55,oceanHeight(boat.position.x,boat.position.z,clockTime)+.35);vy=0;boatSpeed=0;boat.rotation.y=boatHeading;
@@ -7943,33 +7943,55 @@ function setWalkMode(enabled,forceSwim=false){
 }
 function stepPlayer(dt){
  if(!walkMode||!player||dt<=0)return;
- if(cameraMode==='first'){walkHeading=firstYaw;}else walkHeading-=joystickX*dt*3.2;
- if(swimMode||cameraMode==='first'){
-  const yaw=walkHeading,pitch=cameraMode==='first'?firstPitch:0;
-  const speed=swimMode?2.2:3.1,forward=joystickY*speed*dt,side=cameraMode==='first'?joystickX*speed*dt:0;
-  const nx=player.position.x-Math.sin(yaw)*forward*Math.cos(pitch)+Math.cos(yaw)*side;
-  const nz=player.position.z-Math.cos(yaw)*forward*Math.cos(pitch)-Math.sin(yaw)*side;
-  if(isWalkableIslandPoint(nx,nz)){player.position.set(nx,beachGround(nx,nz)+.04,nz);swimMode=false;swimVY=0;}
-  else{
-   const surface=sampleFinalWaterSurface(nx,nz,clockTime),floor=-seabedDepth(nx,nz);
-   if(!swimMode){swimEye=surface+.12;swimVY=0;swimMode=true;}
-   const target=joystickY*Math.sin(pitch)*speed;
-   swimVY+=(target-swimVY)*(1-Math.exp(-dt*7));
-   swimEye+=swimVY*dt;
-   if(Math.abs(joystickY)<.06&&swimEye>surface-.35)swimEye+=(surface+.12-swimEye)*(1-Math.exp(-dt*3));
-   swimEye=Math.max(floor+.35,Math.min(surface+.20,swimEye));
-   player.position.set(nx,swimEye-.85,nz);
-  }
-  player.rotation.y=yaw;$('buoyancyState').textContent=swimMode?'Swimming · look up/down to ascend/dive':'On foot · joystick movement';return;
+ dt=Math.min(dt,.05);
+ const first=cameraMode==='first';
+ // Camera-relative translation in every exploration view. Looking is
+ // independent of movement; diagonal input never increases top speed.
+ const yaw=first?firstYaw:orbitYaw+(cameraMode==='chase'?walkHeading:0);
+ const pitch=first&&swimMode?firstPitch:0;
+ const norm=Math.max(1,Math.hypot(joystickX,joystickY));
+ const f=joystickY/norm,side=joystickX/norm;
+ const speed=swimMode?2.8:3.6;
+ const tx=speed*(-Math.sin(yaw)*f*Math.cos(pitch)+Math.cos(yaw)*side);
+ const tz=speed*(-Math.cos(yaw)*f*Math.cos(pitch)-Math.sin(yaw)*side);
+ const moving=Math.hypot(f,side)>.06;
+ const response=1-Math.exp(-dt*(swimMode?(moving?5:4):(moving?12:16)));
+ playerVX+=(tx-playerVX)*response;playerVZ+=(tz-playerVZ)*response;
+ const nx=player.position.x+playerVX*dt,nz=player.position.z+playerVZ*dt;
+ const land=isWalkableIslandPoint(nx,nz);
+ const surface=sampleFinalWaterSurface(nx,nz,clockTime),floor=-seabedDepth(nx,nz);
+ const ground=land?beachGround(nx,nz):floor;
+ const wasSwimming=swimMode;
+ // Use a small depth hysteresis to avoid alternating modes at the waterline.
+ const depth=surface-ground;
+ swimMode=!land||depth>(wasSwimming?.35:.60);
+ if(swimMode){
+  if(!wasSwimming){swimEye=surface+.12;swimVY=0;}
+  const target=f*Math.sin(pitch)*speed;
+  swimVY+=(target-swimVY)*(1-Math.exp(-dt*6));
+  swimEye+=swimVY*dt;
+  if(Math.abs(target)<.08&&swimEye>surface-.28)
+   swimEye+=(surface+.12-swimEye)*(1-Math.exp(-dt*5));
+  const minEye=Math.min(surface+.18,ground+.30);
+  swimEye=Math.max(minEye,Math.min(surface+.18,swimEye));
+  if(swimEye<=minEye+.001&&swimVY<0)swimVY=0;
+  if(swimEye>=surface+.179&&swimVY>0)swimVY=0;
+  player.position.set(nx,swimEye-.85,nz);
+ }else{
+  player.position.x=nx;player.position.z=nz;
+  player.position.y=wasSwimming?ground+.04:player.position.y+(ground+.04-player.position.y)*(1-Math.exp(-dt*18));
+  swimVY=0;
  }
- if(Math.abs(joystickY)>.06){
-  const stride=joystickY*dt*3.1;
-  const nx=player.position.x-Math.sin(walkHeading)*stride,nz=player.position.z-Math.cos(walkHeading)*stride;
-  // Permit movement over the full island heightfield as well as the beach;
-  // reject only points beyond the island perimeter or out into the ocean.
-  if(isWalkableIslandPoint(nx,nz)){player.position.x=nx;player.position.z=nz;}
+ if(first)walkHeading=firstYaw;
+ else if(Math.hypot(playerVX,playerVZ)>.08){
+  const heading=Math.atan2(-playerVX,-playerVZ);
+  const delta=Math.atan2(Math.sin(heading-walkHeading),Math.cos(heading-walkHeading));
+  // Keep chase view's world heading stable when the character turns.
+  const turn=delta*(1-Math.exp(-dt*10));
+  walkHeading+=turn;if(cameraMode==='chase')orbitYaw-=turn;
  }
- player.position.y=beachGround(player.position.x,player.position.z)+.04;player.rotation.y=walkHeading;
+ player.rotation.y=walkHeading;
+ if(wasSwimming!==swimMode)$('buoyancyState').textContent=swimMode?'Swimming · aim up/down to ascend/dive':'On foot · joystick movement';
 }
 
 function makeBoat(){
@@ -9301,4 +9323,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.15 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.16 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.2 Coupled wave optics</title>
+<title>Rift Water Lab · WebGPU 28.14.3 Shared gravity and capillary spectrum</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -383,18 +383,21 @@ function createOceanMaterial(options){
   // or boat-centered masks. No additional scene capture.
   oceanGlintControls=uniform(new THREE.Vector4(0,surfaceGlitter,fineRipple,subsurfaceLight));
   const time=oceanGlintControls.x;
-  const microX=x.mul(11.7).add(z.mul(7.3)).add(time.mul(3.1)).sin().mul(.58)
-   .add(x.mul(24.1).sub(z.mul(13.8)).sub(time.mul(4.7)).sin().mul(.26));
-  const microZ=z.mul(15.2).sub(x.mul(5.4)).sub(time.mul(2.8)).sin().mul(.55)
-   .add(z.mul(28.6).add(x.mul(9.7)).add(time.mul(5.4)).sin().mul(.25));
+  // Use the same phase and dispersion as the refractive photon solver.
+  let microX=float(0),microZ=float(0);
+  for(const w of opticalMicroRipples){
+   const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(time.mul(w.omega)).add(w.phase);
+   const slope=phase.cos().mul(w.amplitude*12);
+   microX=microX.sub(slope.mul(w.kx));microZ=microZ.sub(slope.mul(w.kz));
+  }
   const n=normalWorld.normalize();
   const viewDistance=cameraPosition.sub(positionWorld).length();
   const detailFade=float(1).sub(oceanTSL.smoothstep(12,65,viewDistance));
   const ripple=oceanGlintControls.z.clamp(0,2).mul(float(.17).sub(sculpted.mul(.06))).mul(detailFade);
   // Wind-aligned capillary slopes with a longer cross-swell modulation.
   const gust=x.mul(.19).add(z.mul(.11)).sub(time.mul(.42)).sin().mul(.18).add(.82);
-  const windSlope=microX.mul(.82).add(microZ.mul(.32));
-  const crossSlope=microZ.mul(.72).sub(microX.mul(.26));
+  const windSlope=microX;
+  const crossSlope=microZ;
   const microNormal=n.add(vec3(windSlope.mul(ripple).mul(gust),0,crossSlope.mul(ripple).mul(gust))).normalize();
   const sun=vec3(16,35,8).normalize(),halfVector=sun.add(v).normalize();
   const nh=microNormal.dot(halfVector).max(0).clamp(0,1);
@@ -1959,6 +1962,15 @@ const opticalRipples=[
  return {amplitude,chopLimit:.22/k,kx:Math.sin(direction)*k,kz:Math.cos(direction)*k,
    omega:Math.sqrt(9.81*k),phase};
 });
+// Shared sub-grid gravity/capillary spectrum for surface optics and photons.
+const opticalMicroRipples=[
+ [4.4,2.1,.0048,.42],[-2.8,5.7,.0033,2.7],[6.9,-3.6,.0021,4.3],
+ [1.9,8.1,.00135,1.8],[-7.2,5.1,.00111,5.4],
+ [21.0,9.2,.00042,3.7],[-13.2,29.5,.00025,1.1]
+].map(([kx,kz,amplitude,phase])=>{
+ const k=Math.hypot(kx,kz);
+ return {kx,kz,amplitude,phase,omega:Math.sqrt(9.81*k+.000074*k*k*k)};
+});
 function waveCausticCurvature(x,z,t){
  let xx=0,zz=0,xz=0;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
@@ -2138,10 +2150,10 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  // Resolve additional optical ripple slopes directly in the ray normal.
  // These are low-amplitude gravity-capillary components, not receiver patterns.
  if(p[10]>0.5){
-  let kx=array<vec2f,5>(vec2f(4.4,2.1),vec2f(-2.8,5.7),vec2f(6.9,-3.6),vec2f(1.9,8.1),vec2f(-7.2,5.1));
-  let amp=array<f32,5>(0.0048,0.0033,0.0021,0.00135,0.00111);
-  let phase0=array<f32,5>(0.42,2.7,4.3,1.8,5.4);
-  for(var j=0u;j<5u;j++){
+  let kx=array<vec2f,${opticalMicroRipples.length}>(${opticalMicroRipples.map(w=>'vec2f('+w.kx.toFixed(4)+','+w.kz.toFixed(4)+')').join(',')});
+  let amp=array<f32,${opticalMicroRipples.length}>(${opticalMicroRipples.map(w=>w.amplitude.toFixed(7)).join(',')});
+  let phase0=array<f32,${opticalMicroRipples.length}>(${opticalMicroRipples.map(w=>w.phase.toFixed(4)).join(',')});
+  for(var j=0u;j<${opticalMicroRipples.length}u;j++){
    let wave=kx[j];let k=length(wave);
    let phase=dot(wave,world)-sqrt(9.81*k+0.000074*k*k*k)*p[4]+phase0[j];
    let a=amp[j]*p[11]*shore;
@@ -2412,9 +2424,9 @@ function dispatchCausticGPU(t){
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const a=f.p;a.set([source,cx,cz,width,t,(1-1/1.333)*causticFocus,(atmospherePreset==='coastal'?.10:.045)/Math.max(.4,waterClarity),hasFFT?fftEnergy*waveHeight*fftMix:0]);
  a[8]=waterFloor?.position.x||0;a[9]=waterFloor?.position.z||0;
- a[10]=refinedPhotonTransport?1:0;a[11]=waveHeight;a[12]=antiSpecklePhotons?1:0;a[13]=crestAsymmetry;a[14]=waveChop;a[15]=crossingSwell;
+ a[10]=refinedPhotonTransport?1:0;a[11]=waveHeight*windRipples;a[12]=antiSpecklePhotons?1:0;a[13]=crestAsymmetry;a[14]=waveChop;a[15]=crossingSwell;
  const waves=waveComponents.concat(opticalRipples);
- for(let k=0;k<waves.length;k++){const w=waves[k];a.set([w.kx,w.kz,w.omega,w.phase,w.amplitude*waveHeight*(w.amplitude>.04?analyticWeight:1)],16+k*5);}
+ for(let k=0;k<waves.length;k++){const w=waves[k];a.set([w.kx,w.kz,w.omega,w.phase,w.amplitude*waveHeight*(k<9?analyticWeight:windRipples)],16+k*5);}
  let scoped=false;
  try{
   const d=f.d;
@@ -3575,6 +3587,14 @@ function waveField(x,z,t,out=waveState){
   }
   crest+=Math.max(0,sharp)*a;
   steepness+=Math.abs(a*wave.kz*derivative)+Math.abs(a*wave.kx*derivative);
+ }
+ // Resolved short gravity waves also move the actual local water mesh.
+ for(const w of opticalRipples){
+  const phase=w.kx*x+w.kz*z-w.omega*t+w.phase;
+  const a=w.amplitude*waveHeight*windRipples*shoreAttenuation;
+  elevation+=a*Math.sin(phase);
+  const d=a*Math.cos(phase);
+  slopeX+=d*w.kx;slopeZ+=d*w.kz;
  }
  if(hasFFT){
   const scale=fftEnergy*waveHeight*fftMix*shoreAttenuation;
@@ -8976,4 +8996,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.3 -->

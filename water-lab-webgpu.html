@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.1 Adaptive caustic projection</title>
+<title>Rift Water Lab · WebGPU 28.14.2 Coupled wave optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -186,8 +186,8 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div class="row"><label>Volume motion <input id="scatteringMotion" aria-label="Underwater volume motion" type="range" min="0" max="2" step=".05" value="1"></label><output id="scatteringMotionOut">1.00</output></div>
 <div class="row"><label>Suspended particles <input id="particleDensity" aria-label="Suspended underwater particle density" type="range" min="0" max="2" step=".1" value=".7"></label><output id="particleDensityOut">0.70</output></div>
 <div class="row"><label>Light shaft detail <select id="shaftQuality"><option value="low">Low · 6 shafts</option><option value="medium" selected>Balanced · 12 shafts</option><option value="high">High · 20 shafts</option></select></label></div>
-<div class="row"><label>Crest asymmetry <input id="crestAsymmetry" aria-label="Sharper asymmetric crests" type="range" min="0" max="1" step=".05" value=".55"></label><output id="crestAsymmetryOut">0.55</output></div>
-<div class="row"><label>Crossing swells <input id="crossingSwell" aria-label="Secondary crossing wave trains" type="range" min="0" max="2" step=".05" value="1"></label><output id="crossingSwellOut">1.00</output></div>
+<div class="row"><label>Crest asymmetry <input id="crestAsymmetry" aria-label="Sharper asymmetric crests" type="range" min="0" max="1" step=".05" value=".65"></label><output id="crestAsymmetryOut">0.65</output></div>
+<div class="row"><label>Crossing swells <input id="crossingSwell" aria-label="Secondary crossing wave trains" type="range" min="0" max="2" step=".05" value="1.15"></label><output id="crossingSwellOut">1.15</output></div>
 <div class="row"><label>Wind ripple detail <input id="windRipples" aria-label="Fine wind-driven ripples" type="range" min="0" max="2" step=".05" value="1"></label><output id="windRipplesOut">1.00</output></div>
 <div class="row"><label>Natural whitecaps <input id="whitecapIntensity" aria-label="Steep crest whitecap intensity" type="range" min="0" max="2" step=".05" value=".85"></label><output id="whitecapIntensityOut">0.85</output></div>
 <div class="row"><label>Breaking wave detail <select id="breakingMode"><option value="advanced" selected>28.5.79 · cellular foam</option><option value="classic">24.9 · whitecap highlights</option><option value="off">Off · performance</option></select></label></div>
@@ -269,7 +269,7 @@ let joystickX=0,joystickY=0,joystickPointer=null;
 let buoyancyStrength=1,vy=0,pitchV=0,rollV=0,rideDamping=1;
 let boatHeading=0,boatSpeed=0,rudder=0,sailPower=.85,driveMode='stop',steeringLeft=false,steeringRight=false,totalTravel=0,hullPhysics='dynamic',lastHullDrag=0;
 let wakeSolver=null,wakeAmount=1.1,waveChop=.45,previousBoatHeading=0,turnVelocity=0;
-let crestAsymmetry=.55,crossingSwell=1,windRipples=1,whitecapIntensity=.85;
+let crestAsymmetry=.65,crossingSwell=1.15,windRipples=1,whitecapIntensity=.85;
 let breakingMode='advanced',breakingIntensity=1,
  breakingFoam=[],lastBreakerEmit=-100,breakerCounter=0;
 let lastRipple=0,propulsionMode='power',wakeTrail=[],trailElapsed=0;
@@ -2093,23 +2093,47 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let key=id.x+id.y*source;
  let jitter=vec2f(rayHash(key*2u+17u),rayHash(key*2u+18u));
  let uv=(vec2f(id.xy)+mix(vec2f(0.5),jitter,0.92))/p[0];
- let world=vec2f(p[1],p[2])+vec2f(uv.x-0.5,0.5-uv.y)*p[3];
+ var world=vec2f(p[1],p[2])+vec2f(uv.x-0.5,0.5-uv.y)*p[3];
  let local=world-vec2f(p[8],p[9]);
  let dist=length(vec2f(local.x*0.83,(local.y+11.0)*0.92));
  let t=clamp((dist-16.0)/95.0,0.0,1.0);
  let depth=bedDepth(world);
- var slope=vec2f(0.0);var elevation=0.0;
+ // Match waveField's asymmetric crests, crossing swells and horizontal chop.
+ let coast=-39.0+world.x*world.x/155.0+1.05*sin(world.x*0.105)+0.42*sin(world.x*0.235+1.1);
+ let offset=world.y-(coast+20.18);
+ var shore=1.0;
+ if(abs(world.x)<=66.0&&offset>=-20.18&&offset<=85.0){
+  let sd=clamp((depth-0.16)/3.8,0.0,1.0);
+  shore=select(min(1.12,0.18+0.82*sd*sd*(3.0-2.0*sd)+0.22*sin(3.14159265*sd)),0.12,offset<0.0);
+ }
+ var slope=vec2f(0.0);var elevation=0.0;var lateral=vec2f(0.0);
+ var jxx=1.0;var jzz=1.0;var jxz=0.0;
  for(var k=0u;k<13u;k++){
   let q=16u+k*5u;let wave=vec2f(p[q],p[q+1u]);
   let phase=dot(wave,world)-p[q+2u]*p[4]+p[q+3u];
-  slope+=wave*p[q+4u]*cos(phase);
-  elevation+=p[q+4u]*sin(phase);
+  let sn=sin(phase);let cs=cos(phase);
+  let dir=normalize(wave);
+  let base=k<9u;
+  let harmonic=select(0.0,p[13]*0.095,base);
+  let amp=p[q+4u]*shore*select(1.0,p[15],base&&dir.x< -0.48);
+  slope+=wave*amp*(cs-4.0*harmonic*sn*cs);
+  elevation+=amp*(sn+harmonic*(cs*cs-sn*sn));
+  if(base){
+   let chop=min(0.22/length(wave),abs(p[14]*amp))*(1.0+p[13]*0.12);
+   lateral+=dir*chop*cs;
+   let dc=-chop*sn;
+   jxx+=dc*dir.x*wave.x;jzz+=dc*dir.y*wave.y;jxz+=dc*dir.x*wave.y;
+  }
  }
  if(p[7]>0.0){
-  elevation+=spectral(world)*p[7];
-  let h=select(0.85,0.60,p[10]>0.5);
-  slope+=vec2f(spectral(world+vec2f(h,0.0))-spectral(world-vec2f(h,0.0)),spectral(world+vec2f(0.0,h))-spectral(world-vec2f(0.0,h)))*p[7]/(2.0*h);
+  elevation+=spectral(world)*p[7]*shore;
+  let h=0.72;
+  let grad=vec2f(spectral(world+vec2f(h,0.0))-spectral(world-vec2f(h,0.0)),spectral(world+vec2f(0.0,h))-spectral(world-vec2f(0.0,h)))*p[7]*shore/(2.0*h);
+  slope+=grad;lateral-=p[14]*grad*0.35;
  }
+ let jac=max(0.2,jxx*jzz-jxz*jxz);
+ slope=vec2f(jzz*slope.x-jxz*slope.y,jxx*slope.y-jxz*slope.x)/jac;
+ world+=lateral;
  // Refract the incident sunlight at the actual wave normal.
  // Resolve additional optical ripple slopes directly in the ray normal.
  // These are low-amplitude gravity-capillary components, not receiver patterns.
@@ -2120,7 +2144,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   for(var j=0u;j<5u;j++){
    let wave=kx[j];let k=length(wave);
    let phase=dot(wave,world)-sqrt(9.81*k+0.000074*k*k*k)*p[4]+phase0[j];
-   let a=amp[j]*p[11];
+   let a=amp[j]*p[11]*shore;
    slope+=wave*a*cos(phase);elevation+=a*sin(phase);
   }
  }
@@ -2388,7 +2412,7 @@ function dispatchCausticGPU(t){
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const a=f.p;a.set([source,cx,cz,width,t,(1-1/1.333)*causticFocus,(atmospherePreset==='coastal'?.10:.045)/Math.max(.4,waterClarity),hasFFT?fftEnergy*waveHeight*fftMix:0]);
  a[8]=waterFloor?.position.x||0;a[9]=waterFloor?.position.z||0;
- a[10]=refinedPhotonTransport?1:0;a[11]=waveHeight;a[12]=antiSpecklePhotons?1:0;
+ a[10]=refinedPhotonTransport?1:0;a[11]=waveHeight;a[12]=antiSpecklePhotons?1:0;a[13]=crestAsymmetry;a[14]=waveChop;a[15]=crossingSwell;
  const waves=waveComponents.concat(opticalRipples);
  for(let k=0;k<waves.length;k++){const w=waves[k];a.set([w.kx,w.kz,w.omega,w.phase,w.amplitude*waveHeight*(w.amplitude>.04?analyticWeight:1)],16+k*5);}
  let scoped=false;
@@ -8952,4 +8976,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.2 -->

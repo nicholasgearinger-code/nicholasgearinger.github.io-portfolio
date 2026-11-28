@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.37 Adaptive GPU scheduling and FFT diagnostics</title>
+<title>Rift Water Lab · WebGPU 28.14.38 Cached wave phase and staggered mesh lighting</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.37</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.38</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3993,6 +3993,7 @@ const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
 // function. Native WebGPU FFT supplies a time-evolved spectral height
 // field with asynchronous, throttled CPU readback; analytic rolling
 // swell remains an automatic fallback when compute is not available.
+let meshPhaseFrame=null;
 function waveField(x,z,t,out=waveState,cachedCoast=null){
  let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
@@ -4001,11 +4002,13 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
  const harmonic=crestAsymmetry*.095*coastal.steep, chopScale=1+crestAsymmetry*.12;
  const shoreAttenuation=shorelineWaveFactor(x,z,coastal.distance);
  const advanced=breakingMode==='advanced',curlEnabled=advanced&&breakingIntensity>.01;
+ let phaseIndex=0;const cachedPhase=cachedCoast?.phaseData,framePhase=cachedPhase&&meshPhaseFrame;
  for(const wave of waveComponents){
   const phase=wave.kx*(x+coastal.shiftX)+wave.kz*(z+coastal.shiftZ)-wave.omega*t+wave.phase;
   const kx=wave.kx*(1+coastal.jxx)+wave.kz*coastal.jxz,kz=wave.kz*(1+coastal.jzz)+wave.kx*coastal.jxz;
   const amplitude=waveHeight*wave.amplitude*analyticWeight*shoreAttenuation*coastal.shoal;
-  const sinPhase=Math.sin(phase),cosPhase=Math.cos(phase);
+  let sinPhase,cosPhase;
+  if(framePhase){const q=phaseIndex*2,s=cachedPhase[q],c=cachedPhase[q+1],a=framePhase[q],b=framePhase[q+1];sinPhase=s*b+c*a;cosPhase=c*b-s*a;}else{sinPhase=Math.sin(phase);cosPhase=Math.cos(phase);}phaseIndex++;
   // A second harmonic narrows crests and broadens troughs; its exact
   // derivative keeps boat probes and rendered normals consistent.
   const sharp=sinPhase+harmonic*(cosPhase*cosPhase-sinPhase*sinPhase);
@@ -4036,8 +4039,9 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
  for(const w of opticalRipples){
   const phase=w.kx*x+w.kz*z-w.omega*t+w.phase;
   const a=w.amplitude*waveHeight*windRipples*shoreAttenuation;
-  elevation+=a*Math.sin(phase);
-  const d=a*Math.cos(phase);
+  let sn,cs;if(framePhase){const q=phaseIndex*2,s=cachedPhase[q],c=cachedPhase[q+1],u=framePhase[q],v=framePhase[q+1];sn=s*v+c*u;cs=c*v-s*u;}else{sn=Math.sin(phase);cs=Math.cos(phase);}phaseIndex++;
+  elevation+=a*sn;
+  const d=a*cs;
   slopeX+=d*w.kx;slopeZ+=d*w.kz;
  }
  if(hasFFT){
@@ -8318,7 +8322,9 @@ function animateWaves(t){
  updateIslandWaterExclusion(nearGeometry,nearBase,cx,cz);
  if(water!==nearWater)updateIslandWaterExclusion(geometry,base,cx,cz);
  updateOffshoreGPU(t,cx,cz);
- const offshoreTint=offshoreGPU&&t-offshoreGPU.lastTint>=.25;if(offshoreTint)offshoreGPU.lastTint=t;
+ const offshoreTint=offshoreGPU&&t-offshoreGPU.lastTint>=.25;if(offshoreTint){offshoreGPU.lastTint=t;offshoreGPU.tintCursor=0;}
+ const tintStart=offshoreGPU?.tintCursor??-1,tintEnd=tintStart<0?-1:Math.min(nearBase.length/3,tintStart+Math.ceil(nearBase.length/12));
+ if(offshoreGPU&&tintStart>=0)offshoreGPU.tintCursor=tintEnd>=nearBase.length/3?-1:tintEnd;
  const farArr=geometry.attributes.position.array;
  const farNormals=geometry.attributes.normal.array,farColor=geometry.attributes.color.array;
  for(let i=0;water!==nearWater&&i<farArr.length;i+=3){
@@ -8339,15 +8345,19 @@ function animateWaves(t){
  const meshData=nearGeometry.userData;
  const coastCache=meshData.coastCache||(meshData.coastCache=new Array(arr.length/3));
  if(!Number.isFinite(meshData.coastCacheX)||Math.hypot(cx-meshData.coastCacheX,cz-meshData.coastCacheZ)>.15){coastCache.fill(null);meshData.coastCacheX=cx;meshData.coastCacheZ=cz;}
+ const phaseWaves=meshData.phaseWaves||(meshData.phaseWaves=waveComponents.concat(opticalRipples));
+ meshPhaseFrame=meshData.phaseFrame||(meshData.phaseFrame=new Float64Array(phaseWaves.length*2));
+ for(let k=0;k<phaseWaves.length;k++){const w=phaseWaves[k],p=w.kx*(cx-meshData.coastCacheX)+w.kz*(cz-meshData.coastCacheZ)-w.omega*t;meshPhaseFrame[k*2]=Math.sin(p);meshPhaseFrame[k*2+1]=Math.cos(p);}
  const hasCoastalPlunge=plungePool.some(p=>p.coastal);
  const localWakeSlope=!!wakeSolver;
  let rippleSum=0,rippleMax=0;crestVertices=0;hullClipCount=0;if(!hullClipQ){hullClipQ=new THREE.Quaternion();hullClipP=new THREE.Vector3();}hullClipQ.copy(boat.quaternion).invert();
  for(let i=0;i<arr.length;i+=3){
   const px=nearBase[i],pz=nearBase[i+2];
   const x=px+cx,z=pz+cz;
-  if(offshoreGPU?.mask[i/3]){if(offshoreTint){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);}deformationWeights[i/3]=0;continue;}
+  if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
+  if(meshData.gpuTintReady)meshData.gpuTintReady[i/3]=0;
   let cached=coastCache[i/3];
-  if(!cached){cached=coastalWavePhase(x,z,{});if(cached.distance<65)cached.depth=seabedDepth(x,z,cached.distance);coastCache[i/3]=cached;}
+  if(!cached){const ax=px+meshData.coastCacheX,az=pz+meshData.coastCacheZ;cached=coastalWavePhase(ax,az,{});if(cached.distance<65)cached.depth=seabedDepth(ax,az,cached.distance);cached.phaseData=new Float64Array(phaseWaves.length*2);for(let k=0;k<phaseWaves.length;k++){const w=phaseWaves[k],baseWave=k<waveComponents.length,p=w.kx*(ax+(baseWave?cached.shiftX:0))+w.kz*(az+(baseWave?cached.shiftZ:0))+w.phase;cached.phaseData[k*2]=Math.sin(p);cached.phaseData[k*2+1]=Math.cos(p);}coastCache[i/3]=cached;}
   const wave=waveField(x,z,t,waveState,cached);
   const wx=x+wave.dx,wz=z+wave.dz;
   // Deep water has no coastal collision or local wake work outside the support.
@@ -8423,6 +8433,7 @@ function animateWaves(t){
   }
   rippleSum+=Math.abs(disturbance);rippleMax=Math.max(rippleMax,Math.abs(disturbance));
  }
+ meshPhaseFrame=null;
  lastRipple=rippleMax;
  // Never replace the entire near disk's analytic normals just because
  // one local crest is active. Blend geometric normals only at displaced
@@ -9957,4 +9968,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.37 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.38 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.36 GPU coastal shoaling displacement</title>
+<title>Rift Water Lab · WebGPU 28.14.37 Adaptive GPU scheduling and FFT diagnostics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.36</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.37</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2857,7 +2857,7 @@ function updateCausticTexture(t,force=false){
  if(!causticMap)return;
  if(force)causticBuild=null;
  if(!force&&!causticBuild&&t-lastCausticUpdate<
-    (causticMode==='wave'?1/causticRate:.16))return;
+    (causticMode==='wave'?1/Math.min(causticRate,simTier===2?5:simTier===1?8:causticRate):.16))return;
  try{
   syncCausticProjection(force);
   // Stamp the start of each wave solve, rather than the completed texture
@@ -3826,9 +3826,12 @@ function setupOffshoreGPU(mat,geo){
      const lateral=chop.mul(cs).add(lip);dx.addAssign(lateral.mul(w.dirX));dz.addAssign(lateral.mul(w.dirZ));
     }
     for(const w of opticalRipples){const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(controls.x.mul(w.omega)).add(w.phase);const a=controls.y.mul(w.amplitude).mul(rippleControl).mul(attenuation);h.addAssign(a.mul(phase.sin()));sx.addAssign(a.mul(w.kx).mul(phase.cos()));sz.addAssign(a.mul(w.kz).mul(phase.cos()));}
-    const fx=fftSample(x.add(.72),z).sub(fftSample(x.sub(.72),z)).div(1.44).mul(extra.w).mul(attenuation);
-    const fz=fftSample(x,z.add(.72)).sub(fftSample(x,z.sub(.72))).div(1.44).mul(extra.w).mul(attenuation);
+    const fx=float(0).toVar(),fz=float(0).toVar();
+    If(extra.w.greaterThan(.00001),()=>{
+    fx.assign(fftSample(x.add(.72),z).sub(fftSample(x.sub(.72),z)).div(1.44).mul(extra.w).mul(attenuation));
+    fz.assign(fftSample(x,z.add(.72)).sub(fftSample(x,z.sub(.72))).div(1.44).mul(extra.w).mul(attenuation));
     h.addAssign(fftSample(x,z).mul(extra.w).mul(attenuation));
+    });
     If(controls.w.greaterThan(.005),()=>{sx.addAssign(fx);sz.addAssign(fz);dx.subAssign(fx.mul(controls.w).mul(.35));dz.subAssign(fz.mul(controls.w).mul(.35));});
     // Match the CPU depth-limited wave response using cached cap and blend.
     const cap=cb.w.max(.018);
@@ -3879,7 +3882,7 @@ function updateOffshoreGPU(t,cx,cz){
  g.extra.value.set(1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0),crossingSwell,breakingMode==='advanced'&&breakingIntensity>.01?breakingIntensity:0,hasFFT?fftEnergy*waveHeight*fftMix:0);
  if(hasFFT&&(g.lastFFT!==gpuFFT.frameCount||g.lastFFTObject!==gpuFFT)){
   if(g.lastFFTObject!==gpuFFT){g.directTried=false;g.directAttached=false;g.directTexture=null;}
-  if(gpuFFT.shared&&!gpuFFT.renderFault&&!g.directTried){
+  if(gpuFFT.shared&&!gpuFFT.renderFault&&!g.directTried&&g.fftTex){
    g.directTried=true;
    try{renderer.initTexture(g.fftTex);const native=renderer.backend.get(g.fftTex)?.texture;if(native){g.directTexture=native;gpuFFT.attachRenderTexture(native).then(ok=>{g.directAttached=ok;}).catch(()=>{});}}catch(e){console.warn('FFT direct texture fallback',e);}
   }
@@ -9744,7 +9747,7 @@ async function init3D(forceWebGL=false){
  bindCameraGestures(renderer.domElement);
  const profile={count:0,total:0,physics:0,aeration:0,geometry:0,foam:0,lighting:0,submit:0,queue:0,queueCount:0,queuePending:false,lastQueue:-100};
  const profileDevice=rendererGPUDevice();
- let time=0,previousFrame=performance.now(),lastTelemetry=-Infinity;
+ let time=0,previousFrame=performance.now(),lastTelemetry=-Infinity,lastFFTRequest=-Infinity;
  const render=()=>{
   const nowFrame=performance.now(),dt=Math.min(.04,Math.max(0,(nowFrame-previousFrame)/1000));
   profile.total+=nowFrame-previousFrame;profile.count++;
@@ -9764,7 +9767,7 @@ async function init3D(forceWebGL=false){
    wakeSolver?.advance(dt,{x:boat.position.x,z:boat.position.z,
      heading:boatHeading,speed:boatSpeed,bob:vy,turnRate:turnVelocity,
      amount:wakeAmount*hullContact*(propulsionMode==='power'?1.45:1)});
-   if(gpuFFT&&!fftFault&&waveEngine!=='analytic')gpuFFT.request(time,{power:1});
+   if(gpuFFT&&!fftFault&&waveEngine!=='analytic'&&time-lastFFTRequest>= (simTier===2?.10:simTier===1?.05:.025)){lastFFTRequest=time;gpuFFT.request(time,{power:1});}
    trackWake(dt);
    advanceBreakingFoam(dt,time);
    updatePlunges(dt,time);
@@ -9842,7 +9845,7 @@ async function init3D(forceWebGL=false){
    fftMessage('22.0 validated '+gpuFFT.size+'² · '+gpuFFT.frameCount+
      ' fields · '+(gpuFFT.rms*100).toFixed(1)+' cm RMS · '+(gpuFFT.imaginaryLeak*100).toFixed(3)+' cm imag');
   }
-  else if(fftFault&&waveEngine!=='analytic')fftMessage('analytic fallback · invalid GPU values');
+  else if(fftFault&&waveEngine!=='analytic')fftMessage('analytic fallback · '+fftFault.slice(0,100));
   else if(gpuFFT&&!fftFault&&waveEngine!=='analytic'){
    fftMessage('22.0 verifying fields '+gpuFFT.validationFrames+'/3 · '+
      (gpuFFT.rms*100).toFixed(1)+' cm RMS');
@@ -9954,4 +9957,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.36 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.37 -->

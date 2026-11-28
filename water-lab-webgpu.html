@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.53 Isolated physical transmission diagnostic</title>
+<title>Rift Water Lab · WebGPU 28.14.54 Shared scene optical capture</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.53</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.54</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -288,8 +288,40 @@ let surfaceDetail=.90,surfaceGlitter=1.0,fineRipple=.45,reflectionMode='enhanced
 let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
+const sharedOpticsMode=new URLSearchParams(location.search).has('sharedOptics');
+let sharedOpticalTarget=null,sharedOpticalReady=null,sharedOpticalClip=null,sharedOpticalFault='';
+function setupSharedOptics(){
+ if(!sharedOpticsMode||!oceanTSL||sharedOpticalFault||sharedOpticalTarget)return;
+ try{
+  sharedOpticalTarget=new THREE.RenderTarget(320,180,{type:THREE.HalfFloatType,depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
+  sharedOpticalTarget.depthTexture=new THREE.DepthTexture(320,180);
+  sharedOpticalReady=oceanTSL.uniform(0);
+  sharedOpticalClip=oceanTSL.uniform(new THREE.Vector2(camera?.near||.1,camera?.far||3000));
+ }catch(e){sharedOpticalFault=String(e);console.warn('Shared optics setup',e);}
+}
+function captureSharedOptics(){
+ if(!sharedOpticalTarget||!sharedOpticalReady||sharedOpticalFault||!nearWater)return;
+ const target=sharedOpticalTarget,prev=renderer.getRenderTarget(),hidden=[],shadow=mainSun?.castShadow;
+ try{
+  const size=renderer.getDrawingBufferSize(new THREE.Vector2()),scale=simTier===2?.45:.60;
+  const w=Math.max(128,Math.round(size.x*scale)),h=Math.max(128,Math.round(size.y*scale));
+  if(target.width!==w||target.height!==h)target.setSize(w,h);
+  // Same camera, same frame, only opaque scene subjects; never capture the ocean itself.
+  for(const obj of new Set([nearWater,water,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,...coastalLipMeshes])){
+   if(obj?.visible){hidden.push(obj);obj.visible=false;}
+  }
+  if(mainSun)mainSun.castShadow=false;
+  sharedOpticalClip.value.set(camera.near,camera.far);
+  renderer.setRenderTarget(target);
+  renderer.clear();
+  const pending=renderer.render(scene,camera);
+  sharedOpticalReady.value=1;
+  if(pending?.catch)pending.catch(e=>{sharedOpticalFault=String(e);sharedOpticalReady.value=0;console.warn('Shared optical capture',e);});
+ }catch(e){sharedOpticalFault=String(e);sharedOpticalReady.value=0;console.warn('Shared optical capture',e);}
+ finally{renderer.setRenderTarget(prev);for(const obj of hidden)obj.visible=true;if(mainSun)mainSun.castShadow=shadow;}
+}
 function setupUnderwaterMirror(){
- if(underwaterMirror||mirrorFailed||!oceanTSL||new URLSearchParams(location.search).has('noMirror'))return;
+ if(sharedOpticsMode||underwaterMirror||mirrorFailed||!oceanTSL||new URLSearchParams(location.search).has('noMirror'))return;
  try{
   underwaterMirror=new THREE.RenderTarget(320,180,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
   mirrorCamera=new THREE.PerspectiveCamera();
@@ -337,6 +369,7 @@ function createOceanMaterial(options){
   // Keep the proven opaque ocean pipeline. Experimental alpha blending is opt-in only.
   if(new URLSearchParams(location.search).has('experimentalShoreAlpha')){mat.opacityNode=oceanTSL.attribute('shoreFilmOpacity','float').clamp(.015,1);mat.transparent=true;mat.userData.shoreFilm=true;}
   setupUnderwaterMirror();
+  setupSharedOptics();
   const v=cameraPosition.sub(positionWorld).normalize();
   const cosine=normalWorld.normalize().dot(v).abs().clamp(0,1);
   // One reciprocal dielectric interface, evaluated from either medium.
@@ -427,7 +460,7 @@ function createOceanMaterial(options){
    mat.thicknessNode=float(0);
    mat.userData.shoreTransmission=true;
   }
-  const unifiedInterface=new URLSearchParams(location.search).has('unifiedInterface');
+  const unifiedInterface=new URLSearchParams(location.search).has('unifiedInterface')||sharedOpticsMode;
   if(unifiedInterface){
    // Same reciprocal dielectric everywhere. Material transmission handles
    // the Fresnel lobe internally, so do not multiply by a second Fresnel term.
@@ -704,6 +737,34 @@ function createOceanMaterial(options){
   })();
   mat.emissiveNode=materialEmissive.add(reflected.mul(interfaceReflectance).mul(wet).mul(directionalUnderside?.45:1))
    .add(vec3(1,.96,.88).mul(glint)).add(directionalSky).add(vec3(1,.91,.76).mul(sunTrack)).add(legacyCrest).add(waveVolume).add(lensGlow);
+  if(sharedOpticsMode&&sharedOpticalTarget&&sharedOpticalReady){
+   // Explicit same-camera color/depth capture. No built-in transmission or mirror.
+   const {texture,screenUV,positionView}=oceanTSL;
+   const column=oceanTSL.attribute('interfaceColumn','vec2');
+   const actualDepth=column.x.greaterThanEqual(0).select(column.x,depth).max(.001);
+   const bubbles=column.y.clamp(0,1);
+   const uv=screenUV.clamp(.002,.998);
+   const captured=texture(sharedOpticalTarget.texture,uv).rgb;
+   const raw=texture(sharedOpticalTarget.depthTexture,uv).r;
+   const near=sharedOpticalClip.x,far=sharedOpticalClip.y;
+   const sceneZ=near.mul(far).div(far.sub(raw.mul(far.sub(near))).max(.0001));
+   const surfaceZ=positionView.z.negate().max(0);
+   const behind=oceanTSL.smoothstep(-.025,.10,sceneZ.sub(surfaceZ));
+   const length=sceneZ.sub(surfaceZ).max(0).min(actualDepth.div(facetRefractedCos.max(.25))).min(60);
+   const extinction=underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w));
+   const trans=extinction.mul(length).negate().exp();
+   const waterRadiance=vec3(.035,.19,.28);
+   const transmitted=captured.mul(trans).add(waterRadiance.mul(vec3(1).sub(trans)));
+   const aboveWeight=float(1).sub(oceanAngleBlend).mul(float(1).sub(airFresnel));
+   const belowWeight=wet.mul(float(1).sub(interfaceReflectance));
+   const weight=aboveWeight.add(belowWeight).mul(float(1).sub(bubbles)).mul(behind).mul(sharedOpticalReady).mul(oceanColumnEnabled).clamp(0,.96);
+   const sceneRadiance=transmitted.mul(float(1).sub(oceanAngleBlend)).add(captured.mul(oceanAngleBlend));
+   const oldColor=mat.colorNode,oldEmission=mat.emissiveNode;
+   mat.colorNode=oldColor.mul(float(1).sub(weight));
+   mat.emissiveNode=oldEmission.mul(float(1).sub(weight.mul(.9))).add(sceneRadiance.mul(weight));
+   mat.transmissionNode=float(0);mat.transmission=0;
+   mat.userData.shoreTransmission=false;mat.userData.sharedOptics=true;
+  }
   if(new URLSearchParams(location.search).has('transmissionProbe')){
    // Deliberately exaggerated diagnostic: remove every custom optical color
    // and emissive contribution while retaining the animated mesh.
@@ -10047,11 +10108,12 @@ async function init3D(forceWebGL=false){
   }
   profile.lighting+=performance.now()-profileMark;profileMark=performance.now();
   try{
-   const useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe');
+   const useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe')&&!sharedOpticsMode;
    updateUnderwaterMirror(clockTime);
    updateRCThickness(clockTime);
    syncLocalWaterOptics();
    updateHullScreen(clockTime);
+   if(sharedOpticsMode)captureSharedOptics();
    const pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
    if(!window.__waterFirstFrame){
     if(oceanURLParams.has('transmissionProbe'))$('resolution').textContent='Transmission probe: '+(waterNearMaterial?.userData.transmissionProbe?'node active · T='+waterNearMaterial.transmission:'material fallback · probe unavailable');
@@ -10150,4 +10212,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.53 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.54 -->

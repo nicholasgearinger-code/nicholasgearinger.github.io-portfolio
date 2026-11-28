@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.28 Radial ocean topology restoration</title>
+<title>Rift Water Lab · WebGPU 28.14.29 Extended wet-dry swash and beach runup</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.28</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.29</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3354,7 +3354,7 @@ function createIslandLandmass(){
 
 // Local finite-volume shallow-water strips. Each cell carries water depth
 // and cross-shore momentum; bed slope, friction and dry cells affect flux.
-const SHORE_CELLS=48,SHORE_COLUMNS=96,SHORE_DZ=.25,SHORE_INNER=16.18;
+const SHORE_CELLS=72,SHORE_COLUMNS=96,SHORE_DZ=.25,SHORE_INNER=10.18;
 let shoreHydro=null;
 function initShoreHydro(){
  const n=SHORE_CELLS*SHORE_COLUMNS;
@@ -3490,9 +3490,9 @@ function stepShoreHydro(t){
   [a.h,a.nextH]=[a.nextH,a.h];[a.q,a.nextQ]=[a.nextQ,a.q];[a.p,a.nextP]=[a.nextP,a.p];[a.breaker,a.nextBreaker]=[a.nextBreaker,a.breaker];[a.air,a.nextAir]=[a.nextAir,a.air];
  }
  for(let c=0;c<SHORE_COLUMNS;c++){
-  const base=c*N;let front=4,speed=0;
+  const base=c*N;let front=20.18-SHORE_INNER,speed=0;
   for(let j=0;j<N;j++){const k=base+j;if(a.h[k]>.008){front=(j+.5)*SHORE_DZ;speed=a.q[k]/Math.max(.008,a.h[k]);break;}}
-  const target=Math.max(-1,Math.min(3,4-front));
+  const target=Math.max(-1,Math.min(9,20.18-SHORE_INNER-front));
   a.front[c]+=(target-a.front[c])*.28;
   a.speed[c]=speed;
  }
@@ -3514,10 +3514,10 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  const near=h0+(h1-h0)*f,far=h2+(h3-h2)*f;
  const mix4=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;
  const foam=mix4(a.breaker),depth=mix4(a.h);
- const edge=Math.min(1,(65-Math.abs(x))/6,d/1.5,(SHORE_CELLS*SHORE_DZ-d)/2.5);
- const wet=Math.min(1,depth/.012);
+ const edge=Math.min(1,(65-Math.abs(x))/6,d/.75,(SHORE_CELLS*SHORE_DZ-d)/2.5);
+ const wet=Math.min(1,depth/.004);
  const e=Math.max(0,edge);
- out.weight=e*e*(3-2*e)*wet*(.86+.14*foam);
+ out.weight=e*e*(3-2*e)*wet;
  out.depth=depth;
  out.height=near+(far-near)*g;
  out.sz=(far-near)/SHORE_DZ;
@@ -4093,6 +4093,8 @@ function sampleFinalWaterSurface(x,z,t){
  const w=waveField(bx,bz,t,interfaceWaveScratch);
  const bore=sampleShoreBore(x,z);
  let h=w.height+(bore.height-w.height)*bore.weight+(oceanWakeOffset(x,z)+rcSurfaceOffset(x,z))*shorelineWaveFactor(x,z)*(1-bore.weight);
+ const off=z-islandCoastZ(x);
+ if(Math.abs(x)<65&&off>=.18&&off<=20.18)h=beachSurfaceHeight(x,z)+(bore.depth>.0015?bore.depth:-.004);
  const fade=oceanFieldSupport(x,z,36,4);
  for(const p of plungePool){
   const px=bx-p.x,pz=bz-p.z;
@@ -6520,7 +6522,7 @@ function updateCoastalBreakers(a,t){
  let best=null,score=.020;
  for(let c=1;c<SHORE_COLUMNS-1;c+=2){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
-  for(let j=13;j<SHORE_CELLS-2;j++){ 
+  for(let j=25;j<SHORE_CELLS-2;j++){ 
    const k=c*SHORE_CELLS+j,h=a.h[k],z=coast+SHORE_INNER+(j+.5)*SHORE_DZ;
    if(h<.055||a.solid[k]||Math.hypot(x-actor.position.x,z-actor.position.z)>28)continue;
    const u=-a.q[k]/Math.max(.015,h),eta=h+a.bed[k];
@@ -6763,7 +6765,7 @@ function updatePlunges(dt,t){
   const travelSpeed=Math.min(p.speed,Math.sqrt(9.81*waterColumn));
   p.x+=p.fx*travelSpeed*dt;p.z+=p.fz*travelSpeed*dt;
   if(!p.coastal&&waterColumn<.28){plungePool.splice(i,1);continue;}
-  if(p.coastal&&p.z<islandCoastZ(p.x)+16.4){plungePool.splice(i,1);continue;}
+  if(p.coastal&&p.z<islandCoastZ(p.x)+SHORE_INNER+.25){plungePool.splice(i,1);continue;}
   emitCrestParcels(p,t);
   // Approximate collapse impulse; a reconstructed liquid surface is needed for exact contact.
   const flight=Math.max(0,p.age-.32*p.life);
@@ -8122,7 +8124,7 @@ function updateIslandWaterExclusion(geo,baseCoords,cx,cz){
  const inside=data.islandInterior||(data.islandInterior=new Uint8Array(vertexCount));
  for(let i=0;i<vertexCount;i++){
   const x=baseCoords[i*3]+cx,z=baseCoords[i*3+2]+cz;
-  inside[i]=Math.abs(x)<64&&islandContainsWorldPoint(x,z)&&z<islandCoastZ(x)+17.5&&islandShoreDistance(x,z)<-1.1?1:0;
+  inside[i]=Math.abs(x)<64&&islandContainsWorldPoint(x,z)&&z<islandCoastZ(x)+SHORE_INNER-1.5&&islandShoreDistance(x,z)<-1.1?1:0;
  }
  const target=geo.index.array;let n=0;
  for(let i=0;i<original.length;i+=3){
@@ -8203,14 +8205,17 @@ function animateWaves(t){
   const bore=sampleShoreBore(wx,wz);
   let waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight);
   // The wet/dry intersection belongs to the single ocean surface.
-  if(beach&&bore.depth<.003)waterY=Math.min(waterY,ground-.008);
-  else if(beach&&bore.depth>.003&&bore.weight>.1)waterY=Math.max(waterY,ground+Math.min(.018,bore.depth*.35));
+  if(beach){
+   // Terrain intersection follows the actual wet/dry depth. Keep dry
+   // vertices just beneath the sand so adjacent wet triangles can run up.
+   waterY=ground+(bore.depth>.0015?bore.depth:-.004);
+  }
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight;wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight;
   // Hide water wherever the fixed island/beach surface is above the wave.
   // This test runs even outside the local wake support, preventing the
   // fallback surface from drawing through the land.
   if(landward||(beach&&ground>waterY+.012)){
-   arr[i]=px+wave.dx;arr[i+1]=Math.min(waterY,ground-.055);arr[i+2]=pz+wave.dz;deformationWeights[i/3]=0;smoothWaterNormal(nearNormals,i,0,0);
+   arr[i]=px+wave.dx;arr[i+1]=Math.min(waterY,ground-.008);arr[i+2]=pz+wave.dz;deformationWeights[i/3]=0;smoothWaterNormal(nearNormals,i,0,0);
    oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);continue;
   }
   const fade=oceanFieldSupport(wx,wz,36,4);
@@ -9788,4 +9793,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.28 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.29 -->

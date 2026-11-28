@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.10 Optical fold reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.14.0 Photon-driven caustics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.10</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2192,7 +2192,7 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
  }
  // Extract local concentration above diffuse ray density, retaining a soft shoulder.
  // Reject diffuse background using expected attenuated flat-water irradiance.
- let excess=max(0.0,focused-max(0.34,filteredEnergy*0.92));
+ let excess=max(0.0,focused-max(0.40,filteredEnergy*1.04));
  // Small peak-only enhancement; preserve the diffuse rejection threshold.
  let filament=1.0-exp(-excess*(4.7+0.22*smoothstep(0.18,0.65,excess)));
  let l=u32(round(clamp(255.0*pow(filament,1.32)*clamp((border-0.012)*14.0,0.0,1.0),0.0,255.0)));
@@ -2856,7 +2856,7 @@ function updateCausticLighting(cameraDepth=0){
  const emphasis=causticMode==='wave'?causticContrast:1;
  const emission=Math.max(0,Math.min(2.2,strength*(causticMode==='wave'?1.22:.75)*emphasis));
  floorCausticMaterial.emissiveIntensity=emission;
- if(floorCausticMaterial.userData.floorPhotonValid)floorCausticMaterial.userData.floorPhotonValid.value=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'?1:0;
+ if(floorCausticMaterial.userData.floorPhotonValid)floorCausticMaterial.userData.floorPhotonValid.value=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ?1:0;
  if(continuousFloor){continuousFloor.origin.value.set(Number.isFinite(causticProjectionX)?causticProjectionX:0,Number.isFinite(causticProjectionZ)?causticProjectionZ:0);continuousFloor.controls.value.set(causticProjectionWidth,causticMode==='wave'&&enabled?emission:0,clockTime,Math.max(.4,waterClarity));continuousFloor.wave.value=causticMode==='wave'?1:0;continuousFloor.shadow.value=waveTransmissionMaterialActive?1:0;continuousFloor.lens.value.set(waveHeight,causticFocus);continuousFloor.absorption.value=Math.max(0,depthAbsorption);updateFloorFFTCurvature();}
  floorCausticMaterial.color.setScalar(causticMode==='wave'&&enabled?
    Math.max(.72,1-.12*causticContrast):1);
@@ -3055,10 +3055,10 @@ function setupContinuousFloor(mat,detail){
    const photonValid=uniform(0);
    const coverage=float(1).sub(smoothstep(.30,.45,q.length())).mul(photonValid);
    const photonPeak=local.r.max(local.g).max(local.b);
-   const photonCore=photonPeak.pow(.82);
-   const photonShoulder=photonPeak.pow(.48).mul(.20);
-   const photonLight=vec3(.97,1,1).mul(photonCore.mul(2.65).add(photonShoulder));
-   const physicalMix=coverage.mul(.30);
+   const photonCore=photonPeak.pow(1.15);
+   const photonShoulder=photonPeak.mul(.12);
+   const photonLight=vec3(.97,1,1).mul(photonCore.mul(1.65).add(photonShoulder));
+   const physicalMix=coverage.mul(.82);
    light=light.mul(float(1).sub(physicalMix)).add(photonLight.mul(physicalMix));
    mat.userData.floorPhotonValid=photonValid;
   }
@@ -3081,13 +3081,13 @@ function setupContinuousFloor(mat,detail){
   const focusedLight=light.max(vec3(0)).mul(.52).add(vec3(.96,1,1).mul(fold.mul(.46).add(shoulderFold.mul(.12)))).min(vec3(1.10));
   let shapedLight=light.mul(float(1).sub(nearShore.mul(.72))).add(focusedLight.mul(nearShore.mul(.72)));
   if(mat.userData.floorPhotonValid){
-   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.18);
-   const deposited=local.rgb.mul(1.25);
+   const photonWeight=float(1).sub(smoothstep(.28,.44,q.length())).mul(mat.userData.floorPhotonValid).mul(.88);
+   const deposited=local.rgb.pow(vec3(1.15)).mul(1.65);
    shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
   }
   const sharedField=sampleLightField(positionWorld);
   if(sharedField){
-   const weight=sharedField.mask.mul(.10);
+   const weight=sharedField.mask.mul(.05);
    shapedLight=shapedLight.mul(float(1).sub(weight)).add(sharedReceiverPhotons(sharedField,positionWorld).mul(weight));
   }
   const litCaustic=shapedLight.max(vec3(0)).div(shapedLight.max(vec3(0)).mul(.28).add(1)).mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
@@ -8949,4 +8949,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.10 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.0 -->

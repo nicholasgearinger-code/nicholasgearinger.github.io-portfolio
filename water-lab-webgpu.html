@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.8 Multiresolution receiver optics</title>
+<title>Rift Water Lab · WebGPU 28.13.9 Continuous receiver detail</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.8</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.9</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1626,7 +1626,7 @@ function createUnderwaterReceiver(options){
   }
   if(field){
    // The coarse volume atlas supplies broad continuity, not fine receiver detail.
-   const sharedWeight=field.mask.mul(.24);
+   const sharedWeight=field.mask.mul(.12);
    light=light.mul(float(1).sub(sharedWeight)).add(sharedReceiverPhotons(field,positionWorld).mul(sharedWeight));
   }
   // Refracted sunlight is closer to vertical than the incident air ray.
@@ -2379,7 +2379,7 @@ function dispatchCausticGPU(t){
  if(f.pending)return true;
  const cx=causticProjectionX,cz=causticProjectionZ,quality=causticDetail,width=causticProjectionWidth;
  // Scale the source grid moderately, not fourfold: 120/160/200 on 256.
- const source=CAUSTIC_SIZE===256?Math.round(quality*(antiSpecklePhotons?(screenScatteringQuality==='high'?1.8:screenScatteringQuality==='low'?1.5:1.65):refinedPhotonTransport?2:5/3)):quality;
+ const source=CAUSTIC_SIZE===256?Math.round(quality*(antiSpecklePhotons?(screenScatteringQuality==='high'?2.2:screenScatteringQuality==='low'?1.65:1.95):refinedPhotonTransport?2:5/3)):quality;
  if(!Number.isFinite(cx)||!Number.isFinite(cz))return false;
  const hasFFT=fftMix>.001&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
@@ -3058,7 +3058,7 @@ function setupContinuousFloor(mat,detail){
    const photonCore=photonPeak.pow(.82);
    const photonShoulder=photonPeak.pow(.48).mul(.20);
    const photonLight=vec3(.97,1,1).mul(photonCore.mul(2.65).add(photonShoulder));
-   const physicalMix=coverage.mul(.82);
+   const physicalMix=coverage.mul(.30);
    light=light.mul(float(1).sub(physicalMix)).add(photonLight.mul(physicalMix));
    mat.userData.floorPhotonValid=photonValid;
   }
@@ -3077,16 +3077,16 @@ function setupContinuousFloor(mat,detail){
   const shapeNear=tensorCausticResponse(float(1).sub(xx.mul(bend)),float(1).sub(zz.mul(bend)),xzCurvature.mul(bend),softDepth,eyeDistance);
   // Preserve dark gaps: broad irradiance is weighted by the local optical fold.
   const structure=shapeNear.radiance.clamp(0,1.25);
-  const focusedLight=light.max(vec3(0)).mul(structure.mul(.24).add(.22)).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(1.05)).min(vec3(1.55));
+  const focusedLight=light.max(vec3(0)).mul(.72).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(.28)).min(vec3(1.55));
   let shapedLight=light.mul(float(1).sub(nearShore.mul(.45))).add(focusedLight.mul(nearShore.mul(.45)));
   if(mat.userData.floorPhotonValid){
-   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.65);
+   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.18);
    const deposited=local.rgb.mul(1.25);
    shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
   }
   const sharedField=sampleLightField(positionWorld);
   if(sharedField){
-   const weight=sharedField.mask.mul(.18);
+   const weight=sharedField.mask.mul(.10);
    shapedLight=shapedLight.mul(float(1).sub(weight)).add(sharedReceiverPhotons(sharedField,positionWorld).mul(weight));
   }
   const litCaustic=shapedLight.mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
@@ -8948,4 +8948,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.8 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.13.9 -->

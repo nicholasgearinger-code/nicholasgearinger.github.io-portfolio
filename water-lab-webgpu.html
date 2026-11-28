@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.64 Full-screen optical surface</title>
+<title>Rift Water Lab · WebGPU 28.14.65 Stable caustic capture</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.64</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.65</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -311,8 +311,9 @@ function updateColorProbe(t){
    m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
    colorProbeQuad=new THREE.QuadMesh(m);
   }
-  if(t-colorProbeLast<(liveOpticsTest?.05:.25))return;
-  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?480:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  // Live refraction must use the same camera and caustic state as the main frame.
+  if(!liveOpticsTest&&t-colorProbeLast<.25)return;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?384:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -334,7 +335,8 @@ function updateColorProbe(t){
    for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,...coastalLipMeshes])){
     if(obj?.visible){hidden.push(obj);obj.visible=false;}
    }
-   if(mainSun)mainSun.castShadow=false;
+   // Preserve the lighting state in live capture; toggling shadows changes receiver irradiance.
+   if(mainSun&&!liveOpticsTest)mainSun.castShadow=false;
    renderer.setRenderTarget(colorProbeTarget);
    renderer.clear();
    const pending=renderer.render(scene,camera);
@@ -2805,11 +2807,11 @@ function dispatchCausticGPU(t){
         // Reject history on rapidly moving focal peaks, retain it only
         // in stable neighborhoods to avoid streaks and boiling.
         const difference=Math.abs(next[i+2]-causticPixels[i+2]);
-        let history=.30*Math.max(0,1-difference/72);
+        let history=.44*Math.max(0,1-difference/100);
         if(antiSpecklePhotons){
          const x=(i>>2)%CAUSTIC_SIZE,y=Math.floor((i>>2)/CAUSTIC_SIZE),stride=CAUSTIC_SIZE*4;
          const support=Math.max(x>0?next[i-2]:0,x<CAUSTIC_SIZE-1?next[i+6]:0,y>0?next[i-stride+2]:0,y<CAUSTIC_SIZE-1?next[i+stride+2]:0);
-         history=.32*Math.max(0,1-difference/64)*Math.min(1,support/Math.max(16,next[i+2]));
+         history=.46*Math.max(0,1-difference/96)*Math.min(1,support/Math.max(16,next[i+2]));
         }
         for(let c=0;c<3;c++)causticPixels[i+c]=Math.round(causticPixels[i+c]*history+next[i+c]*(1-history));
        }else for(let c=0;c<3;c++)causticPixels[i+c]=(causticPixels[i+c]+next[i+c]*3+2)>>2;
@@ -3244,7 +3246,12 @@ function updateCausticLighting(cameraDepth=0){
  const emphasis=causticMode==='wave'?causticContrast:1;
  const emission=Math.max(0,Math.min(2.2,strength*(causticMode==='wave'?1.22:.75)*emphasis));
  floorCausticMaterial.emissiveIntensity=emission;
- if(floorCausticMaterial.userData.floorPhotonValid)floorCausticMaterial.userData.floorPhotonValid.value=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ&&causticGPU.historyWidth===causticProjectionWidth?1:0;
+ if(floorCausticMaterial.userData.floorPhotonValid){
+  const confidence=floorCausticMaterial.userData.floorPhotonValid;
+  const matched=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ&&causticGPU.historyWidth===causticProjectionWidth;
+  // Never sample a photon map at the wrong world origin. Fade in only after a matching result arrives.
+  confidence.value=matched?Math.min(1,confidence.value+.12):0;
+ }
  if(continuousFloor){continuousFloor.origin.value.set(Number.isFinite(causticProjectionX)?causticProjectionX:0,Number.isFinite(causticProjectionZ)?causticProjectionZ:0);continuousFloor.controls.value.set(causticProjectionWidth,causticMode==='wave'&&enabled?emission:0,clockTime,Math.max(.4,waterClarity));continuousFloor.wave.value=causticMode==='wave'?1:0;continuousFloor.shadow.value=waveTransmissionMaterialActive?1:0;continuousFloor.lens.value.set(waveHeight,causticFocus);continuousFloor.absorption.value=Math.max(0,depthAbsorption);updateFloorFFTCurvature();}
  floorCausticMaterial.color.setScalar(causticMode==='wave'&&enabled?
    Math.max(.72,1-.12*causticContrast):1);
@@ -10320,4 +10327,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.64 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.65 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.67 Frame-locked refraction</title>
+<title>Rift Water Lab · WebGPU 28.14.68 Unified caustic receiver physics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.67</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.68</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -922,6 +922,8 @@ const reefMicrostructure=!new URLSearchParams(location.search).has('simpleReef')
 const floorMicrostructure=!new URLSearchParams(location.search).has('noFloorMicrostructure');
 const aperiodicFloorOptics=!new URLSearchParams(location.search).has('regularFloorOptics');
 const photonLedFloor=!new URLSearchParams(location.search).has('analyticFloor');
+const unifiedReceiverOptics=!new URLSearchParams(location.search).has('oldCausticBlend');
+let receiverPhotonConfidence=0;
 const refinedPhotonTransport=!new URLSearchParams(location.search).has('legacyPhotonTransport');
 const antiSpecklePhotons=refinedPhotonTransport&&!new URLSearchParams(location.search).has('noAntiSpeckle');
 const waterProfiles={
@@ -1860,7 +1862,7 @@ function createUnderwaterReceiver(options){
  let mat;
  try{
   const {uniform,float,vec2,vec3,texture,positionWorld,normalWorld,materialColor,materialEmissive,smoothstep}=oceanTSL;
-  if(!causticObjectUniforms)causticObjectUniforms={origin:uniform(new THREE.Vector2()),controls:uniform(new THREE.Vector4(64,0,1,1)),floorOrigin:uniform(new THREE.Vector2()),optics:uniform(new THREE.Vector4(0,1,1.2,0))};
+  if(!causticObjectUniforms)causticObjectUniforms={origin:uniform(new THREE.Vector2()),controls:uniform(new THREE.Vector4(64,0,1,1)),floorOrigin:uniform(new THREE.Vector2()),photonConfidence:uniform(0),optics:uniform(new THREE.Vector4(0,1,1.2,0))};
   const u=causticObjectUniforms;
   const local=positionWorld.xz.sub(u.floorOrigin);
   const lx=local.x,lz=local.y;
@@ -1945,8 +1947,9 @@ function createUnderwaterReceiver(options){
   const radial=float(1).sub(smoothstep(.27,.47,q.length()));
   // Retain independent fine folds even on receivers close to the sand.
   const floorWeight=inside.mul(radial).mul(height.mul(improvedObjectCaustics?-.85:-.42).exp()).mul(improvedObjectCaustics?.28:.72);
-  const rayLight=texture(causticMap,uv.clamp(.001,.999)).rgb;
-  let light=analytic.mul(float(1).sub(floorWeight)).mul(1.45).add(rayLight.mul(floorWeight).mul(1.35));
+  const raySample=texture(causticMap,uv.clamp(.001,.999)).rgb;
+  const rayLight=unifiedReceiverOptics?raySample.mul(u.photonConfidence):raySample;
+  let light=unifiedReceiverOptics?analytic.mul(1.45).add(rayLight.mul(floorWeight).mul(.50)):analytic.mul(float(1).sub(floorWeight)).mul(1.45).add(rayLight.mul(floorWeight).mul(1.35));
   const field=sampleLightField(positionWorld);
   if(field){
    light=light.mul(float(1).sub(field.mask.mul(improvedObjectCaustics?.12:.30))).add(vec3(.93,.99,1).mul(field.energy).mul(field.mask).mul(improvedObjectCaustics?.65:.85));
@@ -2015,7 +2018,7 @@ function createUnderwaterReceiver(options){
    const transport=visibility.mul(.45).add(.55).mul(solid.max(facing.mul(.50)));
    const wet=smoothstep(.04,.24,surface.sub(positionWorld.y));
    const projectedLight=vec3(.98,1,1).mul(shape).mul(depthConfidence).mul(facing).mul(transport).mul(wet).mul(spectralTint).mul(u.controls.y);
-   irradiance=irradiance.mul(1.28).add(projectedLight.mul(1.65));
+   irradiance=irradiance.mul(1.28).add(projectedLight.mul(unifiedReceiverOptics?.35:1.65));
    if(reefMicrostructure){
     // Resolve narrow optical folds at the receiver's own depth, with a
     // minimum effective propagation length for near-surface reef faces.
@@ -2362,9 +2365,10 @@ function syncCausticProjection(force=false){
   causticTextureMode=mode;return;
  }
  const viewer=underwaterActive&&camera?camera.position:boat?.position;
- const width=underwaterActive? (waterDepthAtBoat<7?16:32):64;
+ const width=unifiedReceiverOptics?64:underwaterActive? (waterDepthAtBoat<7?16:32):64;
  const step=width/8;
- const cx=Math.round((viewer?.x??-3.2)/step)*step,cz=Math.round((viewer?.z??-13)/step)*step;
+ let cx=Math.round((viewer?.x??-3.2)/step)*step,cz=Math.round((viewer?.z??-13)/step)*step;
+ if(unifiedReceiverOptics&&!force&&causticTextureMode==='wave'&&width===causticProjectionWidth&&Math.abs((viewer?.x??-3.2)-causticProjectionX)<step*.9&&Math.abs((viewer?.z??-13)-causticProjectionZ)<step*.9){cx=causticProjectionX;cz=causticProjectionZ;}
  if(!force&&causticTextureMode==='wave'&&width===causticProjectionWidth&&cx===causticProjectionX&&cz===causticProjectionZ)return;
  causticBuild=null;causticProjectionWidth=width;
  causticProjectionX=cx;causticProjectionZ=cz;
@@ -3240,7 +3244,7 @@ function updateUnifiedVisibility(cameraDepth=0){
 function updateCausticLighting(cameraDepth=0){
  updateSolidOcclusion(clockTime);
  if(blockerControls)blockerControls.value.w=causticMode==='wave'&&opticalMode!=='legacy'&&atmospherePreset!=='off'?Math.max(0,Math.min(1,scatteringShadows)):0;
- if(lightControls)lightControls.value.w=lightFrames>0&&!lightFault&&causticGPU===lightGPU?.owner&&causticMode==='wave'&&underwaterActive&&opticalMode!=='legacy'&&atmospherePreset!=='off'?1:0;
+ if(lightControls)lightControls.value.w=lightFrames>0&&!lightFault&&causticGPU===lightGPU?.owner&&causticMode==='wave'&&(unifiedReceiverOptics||underwaterActive)&&opticalMode!=='legacy'&&atmospherePreset!=='off'?1:0;
  if(!floorCausticMaterial)return;
  const enabled=opticalMode!=='legacy'&&atmospherePreset!=='off'&&causticMode!=='off';
  const waterPath=Math.max(1,waterDepthAtBoat||6);
@@ -3254,11 +3258,13 @@ function updateCausticLighting(cameraDepth=0){
  const emphasis=causticMode==='wave'?causticContrast:1;
  const emission=Math.max(0,Math.min(2.2,strength*(causticMode==='wave'?1.22:.75)*emphasis));
  floorCausticMaterial.emissiveIntensity=emission;
- if(floorCausticMaterial.userData.floorPhotonValid){
+ {
   const confidence=floorCausticMaterial.userData.floorPhotonValid;
   const matched=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ&&causticGPU.historyWidth===causticProjectionWidth;
   // Never sample a photon map at the wrong world origin. Fade in only after a matching result arrives.
-  confidence.value=matched?Math.min(1,confidence.value+.12):0;
+  receiverPhotonConfidence=matched?Math.min(1,receiverPhotonConfidence+.055):0;
+  if(confidence)confidence.value=receiverPhotonConfidence;
+  if(causticObjectUniforms?.photonConfidence)causticObjectUniforms.photonConfidence.value=receiverPhotonConfidence;
  }
  if(continuousFloor){continuousFloor.origin.value.set(Number.isFinite(causticProjectionX)?causticProjectionX:0,Number.isFinite(causticProjectionZ)?causticProjectionZ:0);continuousFloor.controls.value.set(causticProjectionWidth,causticMode==='wave'&&enabled?emission:0,clockTime,Math.max(.4,waterClarity));continuousFloor.wave.value=causticMode==='wave'?1:0;continuousFloor.shadow.value=waveTransmissionMaterialActive?1:0;continuousFloor.lens.value.set(waveHeight,causticFocus);continuousFloor.absorption.value=Math.max(0,depthAbsorption);updateFloorFFTCurvature();}
  floorCausticMaterial.color.setScalar(causticMode==='wave'&&enabled?
@@ -3386,7 +3392,7 @@ function setupContinuousFloor(mat,detail){
   const originalBand=core.mul(.88).add(secondary.mul(.34)).add(shoulder.mul(.10));
   const band=(photoOptics?originalBand.add(brightRim.mul(.20).mul(detailFade)).add(softRim.mul(.19)):originalBand).mul(envelope.mul(.45).add(.55));
   const outer=vec3(.93,.99,1).mul(band).mul(depth.mul(-.055).div(controls.w).exp());
-  const originalLight=outer.mul(float(1).sub(localMask.mul(.20))).mul(photoOptics?2.15:2.1).add(local.mul(localMask).mul(.95));
+  const originalLight=unifiedReceiverOptics?outer.mul(photoOptics?2.15:2.1):outer.mul(float(1).sub(localMask.mul(.20))).mul(photoOptics?2.15:2.1).add(local.mul(localMask).mul(.95));
   let light=originalLight;
   if(recoveredRadiance){
    // Finite-source filtering of the optical Jacobian: sample a small
@@ -3462,7 +3468,7 @@ function setupContinuousFloor(mat,detail){
    const photonShoulder=photonPeak.mul(.12);
    const photonLight=vec3(.97,1,1).mul(photonCore.mul(1.65).add(photonShoulder));
    const physicalMix=coverage.mul(.82);
-   light=light.mul(float(1).sub(physicalMix)).add(photonLight.mul(physicalMix));
+   if(!unifiedReceiverOptics)light=light.mul(float(1).sub(physicalMix)).add(photonLight.mul(physicalMix));
    mat.userData.floorPhotonValid=photonValid;
   }
   const sandA=texture(detail.albedo,xz.div(5.5)).r;
@@ -3486,7 +3492,8 @@ function setupContinuousFloor(mat,detail){
   if(mat.userData.floorPhotonValid){
    const photonWeight=float(1).sub(smoothstep(.30,.46,q.length())).mul(mat.userData.floorPhotonValid).mul(.88);
    const deposited=local.rgb.pow(vec3(1.15)).mul(1.65);
-   shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
+   if(unifiedReceiverOptics)shapedLight=shapedLight.add(deposited.min(vec3(1)).mul(photonWeight).mul(.22));
+   else shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
   }
   const sharedField=sampleLightField(positionWorld);
   if(sharedField){
@@ -10336,4 +10343,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.67 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.68 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.17.1 Depth-safe optical reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.17.2 Natural microfacet reflections</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -298,6 +298,7 @@ const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics'
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
+const naturalSurfaceOptics=!new URLSearchParams(location.search).has('patternedSurface');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -397,7 +398,7 @@ function updateColorProbe(t){
        for(const w of opticalMicroRipples){
         const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
-        const slope=phase.cos().mul(w.amplitude*(depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
+        const slope=phase.cos().mul(w.amplitude*(naturalSurfaceOptics?1:depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
         sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
        }
        opticalWorldNormal=base.add(vec3(sx,0,sz)).normalize();
@@ -439,7 +440,14 @@ function updateColorProbe(t){
       const reflectedRay=positionView.normalize().reflect(opticalNormal);
       const skyBlend=reflectedRay.y.abs().clamp(0,1);
       let reflectedSky=vec3(.53,.68,.77).mul(float(1).sub(skyBlend)).add(vec3(.18,.39,.60).mul(skyBlend));
-      if(directionalLiveReflection&&oceanTSL.normalWorld&&oceanTSL.cameraPosition){
+      if(naturalSurfaceOptics){
+       // Smooth directional sky radiance: no harmonic cloud pattern on water.
+       const R=Vworld.negate().reflect(opticalWorldNormal.normalize());
+       const up=R.y.max(0).pow(.65);
+       const sky=vec3(.45,.64,.79).mul(float(1).sub(up)).add(vec3(.09,.28,.56).mul(up));
+       const horizon=soft(-.18,.12,R.y);
+       reflectedSky=vec3(.025,.11,.17).mul(float(1).sub(horizon)).add(sky.mul(horizon));
+      }else if(directionalLiveReflection&&oceanTSL.normalWorld&&oceanTSL.cameraPosition){
        // Evaluate the existing sky model in WORLD space, not camera space.
        const V=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
        const R=V.negate().reflect(opticalWorldNormal.normalize());
@@ -460,7 +468,20 @@ function updateColorProbe(t){
        const alignment=opticalWorldNormal.dot(half).max(0);
        // Bounded solar lobe; the fine normal field controls the moving glints.
        const glint=refinedLiveRadiance?alignment.pow(310).mul(.62).add(alignment.pow(85).mul(.045)).mul(liveMicroControls.z.clamp(0,2)):alignment.pow(180).mul(directionalLiveReflection?.85:.22).add(alignment.pow(42).mul(directionalLiveReflection?.14:.045)).mul(liveMicroControls.z.clamp(0,2));
-       opticalColor=opticalColor.add(vec3(1,.95,.85).mul(glint));
+       let solar=glint;
+       if(naturalSurfaceOptics){
+        // Bounded GGX microfacet lobe with Smith visibility and dielectric Fresnel.
+        const N=opticalWorldNormal.normalize(),L=vec3(16,35,8).normalize();
+        const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
+        const rough=float(.095).add(soft(12,85,positionView.length()).mul(.08));
+        const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
+        const D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
+        const k=rough.add(1).pow(2).mul(.125);
+        const G=nv.div(nv.mul(float(1).sub(k)).add(k)).mul(nl.div(nl.mul(float(1).sub(k)).add(k)));
+        const F=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(view.dot(half).clamp(0,1)).pow(5)));
+        solar=D.mul(G).mul(F).div(nv.mul(4).max(.04)).min(.65).mul(liveMicroControls.z.clamp(0,2));
+       }
+       opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar));
       }
       const coverage=depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
@@ -10420,4 +10441,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.17.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.17.2 -->

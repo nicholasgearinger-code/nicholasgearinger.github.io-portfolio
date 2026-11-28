@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.33 Spatial hybrid GPU ocean</title>
+<title>Rift Water Lab · WebGPU 28.14.34 Mobile diagnostics touch fix</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -88,6 +88,12 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 #settingsDrawer{left:auto;right:0;width:min(430px,calc(100vw - 24px));max-height:55vh}
 @media(max-width:640px){#joystick{width:112px;height:112px;bottom:calc(max(18px,env(safe-area-inset-bottom)) + 12px)}#controls{left:calc(max(18px,env(safe-area-inset-left)) + 124px)}#controls .quickBar button{font-size:11px;padding:7px 4px}}
 #hudPanel:not(:has(#diagnostics[open])) #frameProfile,#hudPanel:not(:has(#diagnostics[open])) #fluidHud{display:none}
+/* Keep the HUD transparent to game input except for the diagnostic controls. */
+#dashboard #diagnostics{pointer-events:auto;touch-action:pan-y}
+#dashboard summary{min-height:36px;display:list-item;padding:10px 0;touch-action:manipulation;-webkit-tap-highlight-color:#53d1df33}
+#hudPanel:has(#diagnostics[open]){pointer-events:auto;max-height: min(55dvh,460px);overflow-y:auto;overscroll-behavior:contain;touch-action:pan-y}
+#hudPanel:has(#diagnostics[open]) #frameProfile{font-size:12px!important;line-height:1.55!important;font-variant-numeric:tabular-nums}
+#dashboard #diagnostics summary:focus-visible{outline:2px solid #83dce8;outline-offset:2px;border-radius:4px}
 </style>
 <script type="importmap">
 {"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js","three/webgpu":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.webgpu.js","three/tsl":"https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.tsl.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"}}
@@ -109,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.33</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.34</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -125,6 +131,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
   </details>
  </div>
 </div>
+<script>if(new URLSearchParams(location.search).has("diagnostics"))document.getElementById("diagnostics").open=true;</script>
 <div id="controls" class="panel">
  <div class="quickBar">
   <button id="modeSwitch" aria-pressed="true">Camera: Chase</button><button id="leaveBoat" type="button">Leave boat</button>
@@ -9918,4 +9925,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.33 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.34 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.0 Shared geometry light transport preview</title>
+<title>Rift Water Lab · WebGPU 28.19.1 GPU-resident optical geometry preview</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -303,6 +303,7 @@ const scaleAwareOptics=!new URLSearchParams(location.search).has('oldMicrofacet'
 const waveIlluminationEnabled=!new URLSearchParams(location.search).has('oldWaveLighting');
 const reciprocalWaveLight=!new URLSearchParams(location.search).has('oldCeilingLighting');
 const geometryTransportEnabled=new URLSearchParams(location.search).has('geometryTransport');
+const gpuOpticalGeometry=geometryTransportEnabled&&!new URLSearchParams(location.search).has('cpuOpticalGeometry');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -2551,7 +2552,7 @@ const NF:f32=${CAUSTIC_SIZE}.0;
 @group(0) @binding(1) var<storage,read> fft:array<f32>;
 @group(0) @binding(2) var<storage,read_write> energy:array<atomic<u32>>;
 @group(0) @binding(3) var<storage,read_write> result:array<u32>;
-@group(0) @binding(4) var<storage,read> opticalGeometry:array<f32>;
+@group(0) @binding(4) var<storage,read_write> opticalGeometry:array<f32>;
 fn geometryHeight(world:vec2f)->f32{
  let q=clamp((world-vec2f(p[1],p[2]))/(p[3]*1.25)+vec2f(.5),vec2f(0.0),vec2f(1.0))*23.0;
  let i=vec2u(min(floor(q),vec2f(22.0)));let f=q-vec2f(i);let k=i.y*24u+i.x;
@@ -2604,6 +2605,29 @@ fn ridgeEnergy(k:u32,center:f32,mean:f32)->vec2f{
  let continuity=smoothstep(0.12,0.65,support/(max(center,mean)+0.0001));
  let ridge=min(center,mean*3.0+0.20)*0.50+support*0.50;
  return vec2f(mix(mean,ridge,continuity*0.85),continuity);
+}
+// Build the coarse optical height field once per photon dispatch, entirely on GPU.
+@compute @workgroup_size(8,8)
+fn buildGeometry(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=24u||id.y>=24u){return;}
+ let world=vec2f(p[1],p[2])+(vec2f(id.xy)/23.0-vec2f(0.5))*p[3]*1.25;
+ let offset=islandDistance(world);
+ let u=clamp(offset/65.0,0.0,1.0);let coastalFade=1.0-u;
+ let shore=select(0.025+0.975*u*u*(3.0-2.0*u),0.025*exp(max(-30.0,offset)/2.0),offset<0.0);
+ let grad=vec2f(islandDistance(world+vec2f(0.4,0.0))-islandDistance(world-vec2f(0.4,0.0)),islandDistance(world+vec2f(0.0,0.4))-islandDistance(world-vec2f(0.0,0.4)));
+ let normal2=grad/max(0.001,length(grad));
+ let phaseShift=normal2*(-13.0*coastalFade*coastalFade*coastalFade+min(0.0,offset)*0.6);
+ var height=0.0;
+ for(var k=0u;k<9u;k++){
+  let q=16u+k*5u;let wave=vec2f(p[q],p[q+1u]);
+  let phase=dot(wave,world+phaseShift)-p[q+2u]*p[4]+p[q+3u];
+  let sn=sin(phase);let cs=cos(phase);
+  let harmonic=p[13]*0.095*(1.0+0.16*coastalFade*coastalFade);
+  let amp=p[q+4u]*shore*select(1.0,p[15],normalize(wave).x< -0.48);
+  height+=amp*(sn+harmonic*(cs*cs-sn*sn));
+ }
+ if(p[7]>0.0){height+=spectral(world)*p[7]*shore;}
+ opticalGeometry[id.y*24u+id.x]=height;
 }
 fn rayHash(v:u32)->f32{var h=v;h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;h=h^(h>>16u);return f32(h&0x00ffffffu)/16777216.0;}
 @compute @workgroup_size(8,8)
@@ -2844,7 +2868,7 @@ async function initLightGPU(f){
  try{
   const d=f.d,m=d.createShaderModule({code:lightFieldCode()}),info=await m.getCompilationInfo();
   if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
-  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2||binding===4?'read-only-storage':'storage'}}))});
+  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2?'read-only-storage':'storage'}}))});
   const pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
@@ -2933,10 +2957,11 @@ async function initCausticGPU(){
  try{
   const m=d.createShaderModule({code:causticGPUCode}),info=await m.getCompilationInfo();
   if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
-  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2||binding===4?'read-only-storage':'storage'}}))});
+  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2?'read-only-storage':'storage'}}))});
   const pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
+  const geometryPipeline=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'buildGeometry'}});
   const alloc=(size,usage)=>d.createBuffer({size,usage});
   const input=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
   const params=alloc(84*4,input),fft=alloc(4096*4,input),energy=alloc(CAUSTIC_BYTES,input);
@@ -2944,7 +2969,7 @@ async function initCausticGPU(){
   const stage=alloc(CAUSTIC_BYTES,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
   const geometryBuffer=alloc(OPTICAL_GRID*OPTICAL_GRID*4,input);
   const group=d.createBindGroup({layout,entries:[params,fft,energy,result,geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
-  causticGPU={d,trace,shade,params,fft,energy,result,stage,group,geometryBuffer,geometry:new Float32Array(OPTICAL_GRID*OPTICAL_GRID),p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
+  causticGPU={d,trace,shade,geometryPipeline,params,fft,energy,result,stage,group,geometryBuffer,geometry:new Float32Array(OPTICAL_GRID*OPTICAL_GRID),p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
   d.lost.then(()=>{causticGPUFault='device lost';causticGPU=null;});
  }catch(e){causticGPUFault=String(e?.message||e);console.warn('GPU caustics fallback',e);}
  finally{causticGPUStarting=false;}
@@ -2973,9 +2998,10 @@ function dispatchCausticGPU(t){
    d.queue.writeBuffer(f.fft,0,f.field);f.fftFrame=gpuFFT.frameCount;f.fftOwner=gpuFFT;
   }
   a[81]=0;
-  if(geometryTransportEnabled){try{fillOpticalGeometry(f,cx,cz,width,t);a[81]=1;}catch(e){console.warn('Geometry transport sample fallback',e);}}
+  if(geometryTransportEnabled){try{if(!gpuOpticalGeometry)fillOpticalGeometry(f,cx,cz,width,t);a[81]=1;}catch(e){console.warn('Geometry transport sample fallback',e);}}
   d.queue.writeBuffer(f.params,0,a);d.pushErrorScope('validation');scoped=true;
   const enc=d.createCommandEncoder();enc.clearBuffer(f.energy);
+  if(gpuOpticalGeometry&&a[81]>0.5){const pass=enc.beginComputePass();pass.setPipeline(f.geometryPipeline);pass.setBindGroup(0,f.group);pass.dispatchWorkgroups(3,3);pass.end();}
   for(const [pipeline,n] of [[f.trace,Math.ceil(source/8)],[f.shade,Math.ceil(CAUSTIC_SIZE/8)]]){
    const pass=enc.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,f.group);pass.dispatchWorkgroups(n,n);pass.end();
   }
@@ -10520,4 +10546,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.1 -->

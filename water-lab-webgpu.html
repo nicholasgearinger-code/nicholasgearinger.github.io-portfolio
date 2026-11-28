@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.44 Anisotropic ocean reflections</title>
+<title>Rift Water Lab · WebGPU 28.14.45 Directional sky and spectral reflections</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.44</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.45</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -436,6 +436,7 @@ function createOceanMaterial(options){
   let distribution=a2.div(denom.mul(denom).mul(Math.PI).max(.000001));
   const k=physicalRoughness.add(1).pow(2).mul(.125);
   let geometryTerm=nl.div(nl.mul(float(1).sub(k)).add(k)).mul(nv.div(nv.mul(float(1).sub(k)).add(k)));
+  let directionalSky=vec3(0),sunTrack=float(0);
   // Anisotropic GGX: stable dominant spectral direction, not noisy instantaneous slopes.
   // Keep isotropic comparison mode available without compiling the extra branch.
   if(!new URLSearchParams(location.search).has('isotropic')){
@@ -461,6 +462,28 @@ function createOceanMaterial(options){
    };
    const smith=float(1).div(float(1).add(lambda(v,nv)).add(lambda(sun,nl.max(.02))));
    geometryTerm=geometryTerm.mul(float(1).sub(strength)).add(smith.mul(strength));
+   if(!new URLSearchParams(location.search).has('classicSkyReflection')){
+    // Approximate the directional sky convolution with symmetric reflected rays.
+    // Broadening is limited to the wind axis and disappears as roughness vanishes.
+    const ray=microNormal.mul(microNormal.dot(v).mul(2)).sub(v).normalize();
+    const spread=physicalRoughness.mul(strength).mul(.85).add(unresolved.mul(.018).min(.025));
+    const rayA=ray.add(tangent.mul(spread)).normalize(),rayB=ray.sub(tangent.mul(spread)).normalize();
+    const skyLobe=(d)=>{
+     const p=d.y.max(0).pow(.55);
+     const base=vec3(.65,.82,.91).mul(float(1).sub(p)).add(vec3(.16,.42,.75).mul(p));
+     return base.pow(2.2).mul(oceanTSL.smoothstep(-.08,.12,d.y));
+    };
+    const skyAverage=skyLobe(rayA).add(skyLobe(rayB)).mul(.5);
+    directionalSky=skyAverage.mul(airFresnel).mul(strength).mul(.09).mul(above);
+    // Elliptical circumsolar lobe adds a bounded, extended sun track.
+    const sunDelta=ray.sub(sun);
+    const sx=sunDelta.dot(tangent),sy=sunDelta.dot(bitangent);
+    const wide=physicalRoughness.mul(2.2).mul(stretch).max(.06);
+    const narrow=physicalRoughness.mul(1.4).div(stretch).max(.035);
+    const track=sx.div(wide).pow(2).add(sy.div(narrow).pow(2)).add(float(1).sub(ray.dot(sun)).mul(18));
+    sunTrack=track.negate().exp().mul(ray.dot(sun).max(0).pow(8))
+     .mul(airFresnel).mul(strength).mul(above).mul(oceanGlintControls.y.clamp(0,2)).mul(.22);
+   }
   }
   const glint=distribution.mul(geometryTerm).mul(f).div(nv.mul(4).max(.08)).clamp(0,1.35)
    .mul(nl.greaterThan(0).select(1,0)).mul(oceanGlintControls.y.clamp(0,2)).mul(.18).mul(above);
@@ -594,7 +617,7 @@ function createOceanMaterial(options){
       const reflectedRay=inwardFine.mul(cosI.mul(2)).sub(v).normalize();
       const towardFloor=reflectedRay.y.negate().max(0);
       const floorPath=depth.div(towardFloor.max(.16)).min(80);
-      const floorRadiance=vec3(.22,.36,.37).mul(underwaterPathOptics.xyz.mul(floorPath).negate().exp()).mul(towardFloor.pow(.45));
+      const floorRadiance=vec3(.22,.36,.37).mul(underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w)).mul(floorPath.mul(2)).negate().exp()).mul(towardFloor.pow(.45));
       const reflectedEnvironment=vec3(.009,.033,.061).add(floorRadiance.mul(.82)).add(vec3(.025,.10,.16).mul(float(1).sub(underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w)).mul(floorPath).negate().exp())));
       // Broad sky luminance and soft circumsolar scattering are sampled
       // through Snell's window. No periodic brightness term.
@@ -614,7 +637,7 @@ function createOceanMaterial(options){
    return result;
   })();
   mat.emissiveNode=materialEmissive.add(reflected.mul(interfaceReflectance).mul(wet).mul(directionalUnderside?.45:1))
-   .add(vec3(1,.96,.88).mul(glint)).add(vec3(.15,.52,.48).mul(crestTransmission).mul(thin)).add(lensGlow);
+   .add(vec3(1,.96,.88).mul(glint)).add(directionalSky).add(vec3(1,.91,.76).mul(sunTrack)).add(vec3(.15,.52,.48).mul(crestTransmission).mul(thin)).add(lensGlow);
   return mat;
  }catch(e){mat?.dispose();console.warn('Angle optics fallback:',e);return new THREE.MeshPhysicalMaterial(options);}
 }
@@ -10005,4 +10028,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.44 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.45 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.65 Stable caustic capture</title>
+<title>Rift Water Lab · WebGPU 28.14.66 Stable optical render budget</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.65</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.66</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -311,9 +311,9 @@ function updateColorProbe(t){
    m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
    colorProbeQuad=new THREE.QuadMesh(m);
   }
-  // Live refraction must use the same camera and caustic state as the main frame.
-  if(!liveOpticsTest&&t-colorProbeLast<.25)return;
-  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?384:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  // Bound the additional scene pass on mobile; keep the last completed capture between updates.
+  if(t-colorProbeLast<(liveOpticsTest?.05:.25))return;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?320:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -331,11 +331,14 @@ function updateColorProbe(t){
   if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
+  const shadowAuto=renderer.shadowMap?.autoUpdate;
+  const lightShadowAuto=mainSun?.shadow?.autoUpdate;
   try{
+   if(liveOpticsTest){if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;}
    for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,...coastalLipMeshes])){
     if(obj?.visible){hidden.push(obj);obj.visible=false;}
    }
-   // Preserve the lighting state in live capture; toggling shadows changes receiver irradiance.
+   // Reuse the existing shadow map instead of toggling lights or rendering shadows twice.
    if(mainSun&&!liveOpticsTest)mainSun.castShadow=false;
    renderer.setRenderTarget(colorProbeTarget);
    renderer.clear();
@@ -415,6 +418,7 @@ function updateColorProbe(t){
    renderer.setRenderTarget(previous);
    for(const obj of hidden)obj.visible=true;
    if(mainSun)mainSun.castShadow=shadow;
+   if(liveOpticsTest){if(renderer.shadowMap&&shadowAuto!==undefined)renderer.shadowMap.autoUpdate=shadowAuto;if(mainSun?.shadow&&lightShadowAuto!==undefined)mainSun.shadow.autoUpdate=lightShadowAuto;}
   }
  }catch(e){colorProbeFail(e);}
 }
@@ -9456,7 +9460,8 @@ function adjustSimulationBudget(fps,now){
  else if(simHigh>=6&&simTier>0){simTier--;simHigh=0;simChanged=now;}
 }
 function adjustAdaptivePerformance(fps,now){
- if(!adaptivePerformance||paused||renderQuality==='ultra'||!renderer)return;
+ // Live optical capture uses a stable framebuffer size; avoid periodic target rebuilds.
+ if(liveOpticsTest||!adaptivePerformance||paused||renderQuality==='ultra'||!renderer)return;
  if(!Number.isFinite(fps)||fps<=0)return;
  if(fps<43){adaptiveLowWindows++;adaptiveHighWindows=0;}
  else if(fps>55){adaptiveHighWindows++;adaptiveLowWindows=0;}
@@ -10327,4 +10332,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.65 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.66 -->

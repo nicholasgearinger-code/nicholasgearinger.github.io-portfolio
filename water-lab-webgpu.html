@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.48 Transparent shore films and open backwash</title>
+<title>Rift Water Lab · WebGPU 28.14.49 Restore ocean rendering and retain coastal flow</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.48</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.49</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -334,7 +334,8 @@ function createOceanMaterial(options){
   if(!oceanAngleBlend){oceanAngleBlend=uniform(0);oceanAngleDepth=uniform(0);}
   mat=new THREE.MeshPhysicalNodeMaterial(options);
   // Thin swash uses direct scene blending, not refractive scene capture (avoids hull ghosting).
-  if(!new URLSearchParams(location.search).has('opaqueShore')){mat.opacityNode=oceanTSL.attribute('shoreFilmOpacity','float').clamp(.015,1);mat.transparent=true;mat.userData.shoreFilm=true;}
+  // Keep the proven opaque ocean pipeline. Experimental alpha blending is opt-in only.
+  if(new URLSearchParams(location.search).has('experimentalShoreAlpha')){mat.opacityNode=oceanTSL.attribute('shoreFilmOpacity','float').clamp(.015,1);mat.transparent=true;mat.userData.shoreFilm=true;}
   setupUnderwaterMirror();
   const v=cameraPosition.sub(positionWorld).normalize();
   const cosine=normalWorld.normalize().dot(v).abs().clamp(0,1);
@@ -3516,9 +3517,9 @@ function stepShoreHydro(t){
     const hl=Math.max(0,a.h[l]+bl-b);
     const ul=a.h[l]>.001?Math.max(-2,Math.min(2,a.q[l]/a.h[l])):0;
     // Characteristic open boundary: impose incoming swell while allowing outgoing backwash to escape.
-    const impedance=Math.sqrt(9.81/Math.max(.18,-bl));
-    const outgoing=ul+impedance*(a.h[l]+bl),incoming=-2*impedance*a.forcing[c];
-    const etaGhost=Math.max(-Math.max(.03,-bl)*.85,Math.min(.9,(outgoing-incoming)/(2*impedance)));
+    const impedance=j===N?Math.sqrt(9.81/Math.max(.18,-bl)):1;
+    const outgoing=j===N?ul+impedance*(a.h[l]+bl):0,incoming=j===N?-2*impedance*a.forcing[c]:0;
+    const etaGhost=j===N?Math.max(-Math.max(.03,-bl)*.85,Math.min(.9,(outgoing-incoming)/(2*impedance))):0;
     const hr=j===N?Math.max(0,etaGhost-b):Math.max(0,a.h[r]+br-b);
     const ur=j===N?Math.max(-2.2,Math.min(2.2,(outgoing+incoming)*.5)):(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
     const speed=Math.max(Math.abs(ul)+Math.sqrt(9.81*hl),Math.abs(ur)+Math.sqrt(9.81*hr));
@@ -10078,4 +10079,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.48 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.49 -->

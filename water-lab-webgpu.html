@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.32 GPU offshore displacement refinement</title>
+<title>Rift Water Lab · WebGPU 28.14.33 Spatial hybrid GPU ocean</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.32</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.33</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3786,8 +3786,9 @@ function setupOffshoreGPU(mat,geo){
   const params=new URLSearchParams(location.search);
   // Local foam/collision support extends to the corners of the 36 m square.
   // Keep a conservative CPU guard ring, including the CPU foam fallback.
-  const cutoff=params.has('wideCPUOcean')?38:params.has('classicLocalOcean')?29:27.6;
-  for(let i=0;i<count;i++)mask[i]=Math.hypot(nearBase[i*3],nearBase[i*3+2])>=cutoff?1:0;
+  const cutoff=40;
+  // A world-space coast guard is refreshed before rendering, not just at startup.
+  // Preserve all inner foam geometry, local interaction, and coastal refraction on CPU.
   geo.setAttribute('offshoreMask',new THREE.BufferAttribute(mask,1));
   const fftTex=new THREE.DataTexture(new Uint8Array(64*64*4),64,64,THREE.RGBAFormat);
   fftTex.wrapS=fftTex.wrapT=THREE.RepeatWrapping;fftTex.minFilter=fftTex.magFilter=THREE.LinearFilter;fftTex.generateMipmaps=false;fftTex.needsUpdate=true;
@@ -3822,12 +3823,27 @@ function setupOffshoreGPU(mat,geo){
    });
    return pos;
   })();
-  offshoreGPU={origin,controls,extra,rippleControl,fftTex,mask,cutoff,firstGPU:mask.indexOf(1),lastFFT:-1,lastFFTObject:null,lastTint:-100};
+  offshoreGPU={origin,controls,extra,rippleControl,fftTex,mask,cutoff,firstGPU:-1,lastFFT:-1,lastFFTObject:null,lastTint:-100,maskX:Infinity,maskZ:Infinity,gpuCount:0};
   mat.needsUpdate=true;
  }catch(e){offshoreGPUFault=String(e?.message||e);mat.positionNode=null;offshoreGPU=null;console.warn('Offshore GPU fallback',e);}
 }
+function refreshOffshoreMask(g,cx,cz){
+ if(Math.hypot(cx-g.maskX,cz-g.maskZ)<1.5)return;
+ g.maskX=cx;g.maskZ=cz;
+ let count=0,first=-1,contiguous=true,changed=false;
+ for(let i=0;i<g.mask.length;i++){
+  const px=nearBase[i*3],pz=nearBase[i*3+2];
+  // 85m guard exceeds the 65m coastal wave support plus motion and chop margin.
+  const next=px*px+pz*pz>=g.cutoff*g.cutoff&&islandShoreDistance(px+cx,pz+cz)>85?1:0;
+  if(next){count++;if(first<0)first=i;}else if(first>=0)contiguous=false;
+  if(g.mask[i]!==next){g.mask[i]=next;changed=true;}
+ }
+ g.gpuCount=count;g.firstGPU=contiguous?first:-1;
+ if(changed){nearGeometry.attributes.offshoreMask.needsUpdate=true;g.lastTint=-100;}
+}
 function updateOffshoreGPU(t,cx,cz){
  const g=offshoreGPU;if(!g)return;
+ refreshOffshoreMask(g,cx,cz);
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  g.origin.value.set(cx,cz);g.controls.value.set(t,waveHeight,crestAsymmetry,waveChop);g.rippleControl.value=windRipples;
  g.extra.value.set(1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0),crossingSwell,breakingMode==='advanced'&&breakingIntensity>.01?breakingIntensity:0,hasFFT?fftEnergy*waveHeight*fftMix:0);
@@ -3912,7 +3928,7 @@ function makeSurface(){
   clearcoatNormalScale:new THREE.Vector2(.22,.22),
   side:THREE.DoubleSide
  });
- if(islandShoreDistance(boat?.position.x??0,boat?.position.z??0)>100)setupOffshoreGPU(nearMat,nearGeometry);
+ setupOffshoreGPU(nearMat,nearGeometry);
  waterNearMaterial=nearMat;
  nearWater=new THREE.Mesh(nearGeometry,nearMat);
  nearWater.frustumCulled=false;scene.add(nearWater);
@@ -8263,10 +8279,7 @@ function animateWaves(t){
  const bx=boat.position.x,bz=boat.position.z;
  const cx=bx,cz=bz;
  const gpuRequested=oceanURLParams.has('gpuOceanTest')&&!oceanURLParams.has('cpuOcean');
- const shoreDistance=islandShoreDistance(bx,bz);
- if(gpuRequested&&offshoreGPU&&shoreDistance<85){gpuFFT?.detachRenderTexture?.(offshoreGPU.directTexture);offshoreGPU.fftTex.dispose();offshoreGPU=null;waterNearMaterial.positionNode=null;waterNearMaterial.needsUpdate=true;}
- else if(gpuRequested&&!offshoreGPU&&!offshoreGPUFault&&shoreDistance>120&&nearGeometry.userData.gpuRetry!==true){nearGeometry.userData.gpuRetry=true;setupOffshoreGPU(waterNearMaterial,nearGeometry);}
- if(shoreDistance<85)nearGeometry.userData.gpuRetry=false;
+ if(gpuRequested&&!offshoreGPU&&!offshoreGPUFault&&nearGeometry.userData.gpuRetry!==true){nearGeometry.userData.gpuRetry=true;setupOffshoreGPU(waterNearMaterial,nearGeometry);}
  water.position.set(cx,0,cz);
  nearWater.position.set(cx,0,cz);
  updateIslandWaterExclusion(nearGeometry,nearBase,cx,cz);
@@ -8397,7 +8410,7 @@ function animateWaves(t){
   }
  }
  const firstGPU=offshoreGPU?offshoreGPU.firstGPU:-1;
- if(firstGPU>0){for(const a of [nearGeometry.attributes.position,nearGeometry.attributes.normal]){a.clearUpdateRanges();a.addUpdateRange(0,firstGPU*3);}}
+ for(const a of [nearGeometry.attributes.position,nearGeometry.attributes.normal]){a.clearUpdateRanges();if(firstGPU>0)a.addUpdateRange(0,firstGPU*3);}
  nearGeometry.attributes.position.needsUpdate=true;
  nearGeometry.attributes.color.needsUpdate=true;
  nearGeometry.attributes.normal.needsUpdate=true;
@@ -9866,7 +9879,7 @@ async function init3D(forceWebGL=false){
   const now=performance.now();
   if(now-last>1100){
    const measured=samples*1000/(now-last);
-   const hud=$('fluidHud');if(hud){hud.textContent=breakingMode==='advanced'?fluid3Diagnostic()+' · device '+(fluid3?.shared&&gpuFFT?.shared?'shared':fluid3?.shared?'fluid shared':'separate')+' · mesh '+(offshoreGPU?'GPU rings '+offshoreGPU.cutoff+'m / CPU interaction':offshoreGPUFault?'CPU fallback':'CPU')+' · FFT '+(offshoreGPU?.directAttached&&gpuFFT?.renderFrames>0&&!gpuFFT?.renderFault?'direct GPU':'CPU bridge')+' · foam '+(foamSkin?.material?.userData?.gpuFoamSkin?'GPU shader':'CPU texture')+' · aeration '+(turbulenceGPUFault?'CPU fallback':turbulenceGPUFrames?(turbulenceGPU?.resident?'GPU resident ':'GPU hybrid ')+turbulenceGPUFrames:'CPU')+' / '+turbulencePeak.toFixed(2)+' · floor '+(continuousFloor?(continuousFloor.fftCurvatureMix.value>0?'FFT curvature':'continuous'):'standard')+' · underside '+(undersideLensControls?'lens shader':'standard')+' · caustics '+CAUSTIC_SIZE+'² '+(causticGPUFault?'CPU fallback ('+causticGPUFault.slice(0,100)+')':causticGPUFrames?'GPU '+causticGPUFrames:'CPU')+' · sunlight '+(transmissionGPUFault?'CPU fallback':transmissionGPUFrames?'GPU '+transmissionGPUFrames:'CPU')+' · topology '+(turbulenceGPUFault?'CPU fallback':topologyGPUFrames?'GPU validated '+topologyGPUFrames:gpuTopologyEnabled?'GPU pending / CPU':'CPU')+' · eddies '+foamVortices.length+' · surface '+(fsPeak*100).toFixed(1)+' cm · rock waves '+(owPeak*100).toFixed(1)+' cm · run-up '+(runupPeak*100).toFixed(0)+' cm / '+runupSpills+' spills · hull wall '+hullWaveCells+' / '+hullClipCount+' clipped · hull splashes '+hullSplashHits+' · hull run-up '+(hullRunupPeak*100).toFixed(0)+' cm / '+hullOvertops+' spills · sheet '+hullSheetCells+' cells / '+hullSheetTears+' tears · hull APIC '+(hullAPFault?'fallback':hullAP?(hullGPUFrames&&!hullGPUFault?'GPU ':'CPU ')+hullAP.particles.length+'p / '+hullAPContacts+' contacts / '+hullAPReturns+' returns':'idle')+' · AP load '+Math.hypot(hullReaction.x,hullReaction.y,hullReaction.z).toFixed(0)+' N · deck '+deckMass.toFixed(1)+' kg / '+deckFlowPeak.toFixed(2)+' m/s / '+deckSpills+' drains · screen hull '+hullVolumeTriangles+' tris / '+(hullDensityFrames&&!hullDensityFault?'GPU density':'CPU density')+' / '+(hullScreenFault?'mesh fallback':hullScreenFrames?'SS normals '+hullScreenFrames:'SS idle')+' · rock eddies '+objectVortexCount+' · '+['Full','Balanced','Reduced'][simTier]+' · foam '+FOAM_MASK+'² · breakers '+plungePool.filter(p=>p.active).length+'/'+plungeImpacts+' · FLIP '+(apFault?'fallback':apGrid?(apGPUFrames&&!apGPUFault?'GPU ':'CPU ')+apGrid.particles.length+'p '+(apGPUFrames&&!apGPUFault?apGPUFrames+' steps · mesh '+rcTriangles+' tris · '+(rcGPUFrames&&!rcGPUFault?'GPU density':'CPU density')+(rcThicknessEnabled?' · SS thickness':'')+(whitewaterVolumeEnabled?' · WW '+(wwGPUFrames&&!wwGPUFault?'GPU':'CPU'):''):apStats.after.toFixed(2)+' div'):'idle'):'3D fluid: inactive';hud.style.color=fluid3Fault?'#ffc1ad':fluid3Frames?'#a2f5da':'#a9dce5';}
+   const hud=$('fluidHud');if(hud){hud.textContent=breakingMode==='advanced'?fluid3Diagnostic()+' · device '+(fluid3?.shared&&gpuFFT?.shared?'shared':fluid3?.shared?'fluid shared':'separate')+' · mesh '+(offshoreGPU?'GPU '+offshoreGPU.gpuCount+'/'+offshoreGPU.mask.length+' verts / CPU coast':offshoreGPUFault?'CPU fallback':'CPU')+' · FFT '+(offshoreGPU?.directAttached&&gpuFFT?.renderFrames>0&&!gpuFFT?.renderFault?'direct GPU':'CPU bridge')+' · foam '+(foamSkin?.material?.userData?.gpuFoamSkin?'GPU shader':'CPU texture')+' · aeration '+(turbulenceGPUFault?'CPU fallback':turbulenceGPUFrames?(turbulenceGPU?.resident?'GPU resident ':'GPU hybrid ')+turbulenceGPUFrames:'CPU')+' / '+turbulencePeak.toFixed(2)+' · floor '+(continuousFloor?(continuousFloor.fftCurvatureMix.value>0?'FFT curvature':'continuous'):'standard')+' · underside '+(undersideLensControls?'lens shader':'standard')+' · caustics '+CAUSTIC_SIZE+'² '+(causticGPUFault?'CPU fallback ('+causticGPUFault.slice(0,100)+')':causticGPUFrames?'GPU '+causticGPUFrames:'CPU')+' · sunlight '+(transmissionGPUFault?'CPU fallback':transmissionGPUFrames?'GPU '+transmissionGPUFrames:'CPU')+' · topology '+(turbulenceGPUFault?'CPU fallback':topologyGPUFrames?'GPU validated '+topologyGPUFrames:gpuTopologyEnabled?'GPU pending / CPU':'CPU')+' · eddies '+foamVortices.length+' · surface '+(fsPeak*100).toFixed(1)+' cm · rock waves '+(owPeak*100).toFixed(1)+' cm · run-up '+(runupPeak*100).toFixed(0)+' cm / '+runupSpills+' spills · hull wall '+hullWaveCells+' / '+hullClipCount+' clipped · hull splashes '+hullSplashHits+' · hull run-up '+(hullRunupPeak*100).toFixed(0)+' cm / '+hullOvertops+' spills · sheet '+hullSheetCells+' cells / '+hullSheetTears+' tears · hull APIC '+(hullAPFault?'fallback':hullAP?(hullGPUFrames&&!hullGPUFault?'GPU ':'CPU ')+hullAP.particles.length+'p / '+hullAPContacts+' contacts / '+hullAPReturns+' returns':'idle')+' · AP load '+Math.hypot(hullReaction.x,hullReaction.y,hullReaction.z).toFixed(0)+' N · deck '+deckMass.toFixed(1)+' kg / '+deckFlowPeak.toFixed(2)+' m/s / '+deckSpills+' drains · screen hull '+hullVolumeTriangles+' tris / '+(hullDensityFrames&&!hullDensityFault?'GPU density':'CPU density')+' / '+(hullScreenFault?'mesh fallback':hullScreenFrames?'SS normals '+hullScreenFrames:'SS idle')+' · rock eddies '+objectVortexCount+' · '+['Full','Balanced','Reduced'][simTier]+' · foam '+FOAM_MASK+'² · breakers '+plungePool.filter(p=>p.active).length+'/'+plungeImpacts+' · FLIP '+(apFault?'fallback':apGrid?(apGPUFrames&&!apGPUFault?'GPU ':'CPU ')+apGrid.particles.length+'p '+(apGPUFrames&&!apGPUFault?apGPUFrames+' steps · mesh '+rcTriangles+' tris · '+(rcGPUFrames&&!rcGPUFault?'GPU density':'CPU density')+(rcThicknessEnabled?' · SS thickness':'')+(whitewaterVolumeEnabled?' · WW '+(wwGPUFrames&&!wwGPUFault?'GPU':'CPU'):''):apStats.after.toFixed(2)+' div'):'idle'):'3D fluid: inactive';hud.style.color=fluid3Fault?'#ffc1ad':fluid3Frames?'#a2f5da':'#a9dce5';}
    $('fps').textContent='FPS: '+Math.round(measured);
    const avg=k=>(profile[k]/Math.max(1,profile.count)).toFixed(1);
    const ph=$('frameProfile');if(ph)ph.textContent='ms/frame: '+avg('total')+' | physics '+avg('physics')+' | aeration '+avg('aeration')+' | mesh '+avg('geometry')+' | foam '+avg('foam')+' | lighting/other '+avg('lighting')+' | render submit '+avg('submit')+' | queue drain '+(profile.queueCount?(profile.queue/profile.queueCount).toFixed(1)+' ms':'—')+' (not GPU timer)';
@@ -9905,4 +9918,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.32 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.33 -->

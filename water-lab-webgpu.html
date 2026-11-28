@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.49 Restore ocean rendering and retain coastal flow</title>
+<title>Rift Water Lab · WebGPU 28.14.50 Local shallow bottom-return optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.49</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.50</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -8390,7 +8390,27 @@ function updateIslandWaterExclusion(geo,baseCoords,cx,cz){
  // Preserve capacity and original topology for later camera movement.
  target.fill(0,n);geo.index.needsUpdate=true;geo.setDrawRange(0,n);
 }
+// Local bottom-return approximation; keep the main material opaque and unchanged.
+const shallowOpticsTest=new URLSearchParams(location.search).has('shallowOptics');
+function applyShallowBottomReturn(x,z,t,b,out,i){
+ if(!shallowOpticsTest||opticalMode==='legacy'||underwaterBlend>.85||Math.abs(x)>=65||b.weight<=0||b.depth<=.0008||b.depth>=2.2)return;
+ const coast=islandCoastZ(x),off=z-coast;
+ if(off<SHORE_INNER||off>SHORE_INNER+SHORE_CELLS*SHORE_DZ)return;
+ const d=b.depth,fade=Math.max(0,Math.min(1,1-d/2.2));
+ const edge=Math.max(0,Math.min(1,(65-Math.abs(x))/6));
+ const dry=Math.max(0,Math.min(1,d/.025));
+ const turbidity=Math.min(.9,b.air*.6+b.foam*.5);
+ const ray=Math.max(.23,Math.abs(camera.position.y-b.height)/Math.max(.01,Math.hypot(camera.position.x-x,camera.position.y-b.height,camera.position.z-z)));
+ const path=d*(1+1/Math.sqrt(1-(1-ray*ray)/(1.333*1.333)));
+ const w=fade*fade*(3-2*fade)*edge*b.weight*dry*(1-turbidity)*(.88-.55*underwaterBlend);
+ const v=Math.max(0,Math.min(1,(off-.18)/20));
+ const grain=.94+.035*Math.sin(x*.83+v*27)+.025*Math.sin(z*1.7+x*.53);
+ const light=shadowReady?.75+.25*shadowSample(shadowField,x,z,1):1;
+ const r=.76*grain*light*Math.exp(-path*.28),g=.65*grain*light*Math.exp(-path*.10),blue=.43*grain*light*Math.exp(-path*.045);
+ out[i]+=(r-out[i])*w;out[i+1]+=(g-out[i+1])*w;out[i+2]+=(blue-out[i+2])*w;
+}
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
+ applyShallowBottomReturn(x,z,t,b,out,i);
  if(b.weight<=0)return;
  const volume=coastalVolumeOpticalDepth(x,z);
  if(b.foam<.015&&b.air<.015&&volume<.001)return;
@@ -10079,4 +10099,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.49 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.50 -->

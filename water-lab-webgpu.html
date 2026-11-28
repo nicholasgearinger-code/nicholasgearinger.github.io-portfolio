@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.29 Extended wet-dry swash and beach runup</title>
+<title>Rift Water Lab · WebGPU 28.14.30 Coastal and ocean performance pass</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.29</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.30</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1464,8 +1464,8 @@ function coastalWavePhase(x,z,out){
  return out;
 }
 const coastalPhaseScratch={};
-function shorelineWaveFactor(x,z){
- const d=islandShoreDistance(x,z),u=Math.max(0,Math.min(1,d/65));
+function shorelineWaveFactor(x,z,d=islandShoreDistance(x,z)){
+ const u=Math.max(0,Math.min(1,d/65));
  return d<0?.025*Math.exp(Math.max(-30,d)/2):.025+.975*u*u*(3-2*u);
 }
 // Test subjects reveal actual water transmission/attenuation. Parent to
@@ -3606,7 +3606,10 @@ function updateContinuousSurf(t){
 }
 function updateTropicalShoreline(t){
  if(!shorelineFoamTexture||!shoreSwashMesh||!shoreWetMesh)return;
- if(t-shorelineLast<.025)return;shorelineLast=t;
+ if(t-shorelineLast<.025)return;
+ const actor=walkMode&&player?player:boat;
+ if(actor&&islandShoreDistance(actor.position.x,actor.position.z)>95){if(shoreHydro)shoreHydro.last=t;return;}
+ shorelineLast=t;
  const hydro=stepShoreHydro(t);
  updateCoastalBreakers(hydro,t);
  updateContinuousSurf(t);
@@ -3622,19 +3625,20 @@ function updateTropicalShoreline(t){
   flow+=velocity;
   wet[i]=Math.max(runup,wet[i]-.009);
   const front=20.18-runup;
+  const wetIrregular=.17*Math.sin(x*.51)+.09*Math.sin(x*1.7);
   if(shoreSandMesh){
    const colors=shoreSandMesh.geometry.attributes.color,positions=shoreSandMesh.geometry.attributes.position,dry=shoreSandMesh.userData.dryColors;
    for(let j=0;j<rows;j++){
     const k=j*stride+i,offset=positions.getZ(k)-coast;
     const edge=20.18-Math.max(0,wet[i]);
-    const irregular=.17*Math.sin(x*.51)+.09*Math.sin(x*1.7);
+    const irregular=wetIrregular;
     const u=Math.max(0,Math.min(1,(offset-edge+irregular+.65)/1.3));
     const saturation=u*u*(3-2*u);
     const mottling=.92+.08*Math.sin(x*2.1+offset*3.7)*Math.sin(offset*2.3-x*.8);
     colors.setXYZ(k,dry[k*3]*(1-.16*saturation*mottling),dry[k*3+1]*(1-.24*saturation*mottling),dry[k*3+2]*(1-.32*saturation*mottling));
    }
   }
-  for(let j=0;j<rows;j++){
+  if(shoreSwashMesh.visible||shoreWetMesh.visible)for(let j=0;j<rows;j++){
    const k=j*stride+i,v=j/(rows-1);
    const z=coast+front+(v-.12)*(.75+.35*Math.min(1,Math.abs(velocity)));
    p.setXYZ(k,x,beachSurfaceHeight(x,z)+.005+.008*Math.sin(v*Math.PI),z);
@@ -3942,7 +3946,7 @@ function waveField(x,z,t,out=waveState){
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const coastal=coastalWavePhase(x,z,coastalPhaseScratch);
  const harmonic=crestAsymmetry*.095*coastal.steep, chopScale=1+crestAsymmetry*.12;
- const shoreAttenuation=shorelineWaveFactor(x,z);
+ const shoreAttenuation=shorelineWaveFactor(x,z,coastal.distance);
  const advanced=breakingMode==='advanced',curlEnabled=advanced&&breakingIntensity>.01;
  for(const wave of waveComponents){
   const phase=wave.kx*(x+coastal.shiftX)+wave.kz*(z+coastal.shiftZ)-wave.omega*t+wave.phase;
@@ -4039,7 +4043,7 @@ function waveField(x,z,t,out=waveState){
   const chopGain=1-blend*(1-Math.min(1,cap/.45));
   dx*=chopGain;dz*=chopGain;crest*=chopGain;steepness*=normalGain;
  }
- out.height=elevation;out.dx=dx;out.dz=dz;out.slopeX=slopeX;out.slopeZ=slopeZ;
+ out.height=elevation;out.dx=dx;out.dz=dz;out.slopeX=slopeX;out.slopeZ=slopeZ;out.shoreDistance=coastal.distance;
  out.crest=crest;out.steepness=steepness;out.compression=Math.max(0,Math.min(1,1-(jxx*jzz-jxz*jxz)));
  return out;
 }
@@ -6598,7 +6602,7 @@ function stepCoastalVolume(t){
   }
   a.ox=ox;a.oz=oz;a.ready=true;
  }
- const wet=a.wet;
+ const wet=a.wet,active=[];
  for(let k=0;k<CVZ;k++)for(let i=0;i<CVX;i++){
   const wx=a.ox+(i+.5)*CVH,wz=islandCoastZ(wx)+a.oz+(k+.5)*CVH;
   const b=sampleShoreBore(wx,wz,cvBore),col=k*CVX+i;
@@ -6607,6 +6611,7 @@ function stepCoastalVolume(t){
    const id=cvId(i,j,k),d=(j+.5)*CVV;
    wet[id]=b.weight>.02&&d<b.depth?1:0;
    if(!wet[id]){a.nu[id]=a.nv[id]=a.nw[id]=a.ng[id]=0;continue;}
+   active.push(id);
    const blend=.16,roll=b.air*Math.exp(-d*2.8),phase=wx*2.1+wz*1.7-t*2.4;
    const u=a.u[id],v=a.v[id],w=a.w[id];
    const sx=i-u*dt/CVH,sy=j+v*dt/CVV,sz=k-w*dt/CVH;
@@ -6624,9 +6629,10 @@ function stepCoastalVolume(t){
   const id=cvId(i,j,k);if(!wet[id]){a.div[id]=0;continue;}
   a.div[id]=(at(a.nu,i+1,j,k,0)-at(a.nu,i-1,j,k,0))/(2*CVH)+(at(a.nv,i,j-1,k,0)-at(a.nv,i,j+1,k,0))/(2*CVV)+(at(a.nw,i,j,k+1,0)-at(a.nw,i,j,k-1,0))/(2*CVH);
  }
+ a.np.fill(0);
  for(let pass=0;pass<7;pass++){
-  for(let k=0;k<CVZ;k++)for(let j=0;j<CVY;j++)for(let i=0;i<CVX;i++){
-   const id=cvId(i,j,k);if(!wet[id]){a.np[id]=0;continue;}const p=a.p[id];
+  for(let n=0;n<active.length;n++){
+   const id=active[n],i=id%CVX,j=Math.floor(id/CVX)%CVY,k=Math.floor(id/(CVX*CVY));const p=a.p[id];
    a.np[id]=((at(a.p,i+1,j,k,p)+at(a.p,i-1,j,k,p)+at(a.p,i,j,k+1,p)+at(a.p,i,j,k-1,p))*hx+(at(a.p,i,j+1,k,p)+at(a.p,i,j-1,k,p))*hy-a.div[id]/dt)/den;
   }
   [a.p,a.np]=[a.np,a.p];
@@ -8137,10 +8143,11 @@ function updateIslandWaterExclusion(geo,baseCoords,cx,cz){
 }
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  if(b.weight<=0)return;
+ const volume=coastalVolumeOpticalDepth(x,z);
+ if(b.foam<.015&&b.air<.015&&volume<.001)return;
  const ax=x-t*b.vx*.65,az=z-t*b.vz*.65;
  const grain=.5+.25*Math.sin(ax*5.3+az*7.7)+.2*Math.sin(ax*11.4-az*9.2);
  const f=Math.max(0,Math.min(1,b.foam*foamStrength*1.6-grain*.38));
- const volume=coastalVolumeOpticalDepth(x,z);
  const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
  const white=Math.min(.96,1-Math.exp(-f*3-gas*.8))*b.weight*Math.min(1,b.depth/.035);
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
@@ -8186,6 +8193,7 @@ function animateWaves(t){
  const nearNormals=nearGeometry.attributes.normal.array;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
+ const hasCoastalPlunge=plungePool.some(p=>p.coastal);
  let rippleSum=0,rippleMax=0;crestVertices=0;hullClipCount=0;if(!hullClipQ){hullClipQ=new THREE.Quaternion();hullClipP=new THREE.Vector3();}hullClipQ.copy(boat.quaternion).invert();
  for(let i=0;i<arr.length;i+=3){
   const px=nearBase[i],pz=nearBase[i+2];
@@ -8193,6 +8201,13 @@ function animateWaves(t){
   if(offshoreGPU?.mask[i/3]){if(offshoreTint){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);}deformationWeights[i/3]=0;continue;}
   const wave=waveField(x,z,t);
   const wx=x+wave.dx,wz=z+wave.dz;
+  // Deep water has no coastal collision or local wake work outside the support.
+  if(wave.shoreDistance>70&&Math.max(Math.abs(wx-cx),Math.abs(wz-cz))>20){
+   arr[i]=px+wave.dx;arr[i+1]=wave.height;arr[i+2]=pz+wave.dz;
+   smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);
+   oceanSpectralTint(wx,wz,wave.height,wave.slopeX,wave.slopeZ,nearColorData,i);
+   deformationWeights[i/3]=0;continue;
+  }
   // Shoreline collision is evaluated in absolute world space before any
   // radial-support/GPU fallback. The island itself never inherits boat motion.
   const coast=islandCoastZ(wx),shoreX=Math.abs(wx)<=65;
@@ -8201,7 +8216,7 @@ function animateWaves(t){
   const ground=beach?beachSurfaceHeight(wx,wz):landward?islandWalkGroundHeight(wx,wz):.24;
   const disturbance=oceanWakeOffset(wx,wz);
   const liquidLift=rcSurfaceOffset(wx,wz);
-  const coastalGain=shorelineWaveFactor(wx,wz);
+  const coastalGain=(disturbance!==0||liquidLift!==0)?shorelineWaveFactor(wx,wz):1;
   const bore=sampleShoreBore(wx,wz);
   let waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight);
   // The wet/dry intersection belongs to the single ocean surface.
@@ -8219,7 +8234,7 @@ function animateWaves(t){
    oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);continue;
   }
   const fade=oceanFieldSupport(wx,wz,36,4);
-  if(fade<=0){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;if(plungePool.some(p=>p.coastal)&&deformConnectedCrest(x,z,arr,i,0))crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);applyUnifiedCoastalFoam(wx,wz,t,bore,nearColorData,i);deformationWeights[i/3]=0;continue;}
+  if(fade<=0){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;if(hasCoastalPlunge&&deformConnectedCrest(x,z,arr,i,0))crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);applyUnifiedCoastalFoam(wx,wz,t,bore,nearColorData,i);deformationWeights[i/3]=0;continue;}
   arr[i]=px+wave.dx;arr[i+2]=pz+wave.dz;
   arr[i+1]=waterY;
   if(liquidLift>.002)crestVertices++;
@@ -9793,4 +9808,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.29 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.30 -->

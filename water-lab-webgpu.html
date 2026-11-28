@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.6 Gradual coastal energy transition</title>
+<title>Rift Water Lab · WebGPU 28.14.7 Terrain-aware shoreline hydrodynamics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.6</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.7</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3336,36 +3336,102 @@ function createIslandLandmass(){
  }
 }
 
+// Local finite-volume shallow-water strips. Each cell carries water depth
+// and cross-shore momentum; bed slope, friction and dry cells affect flux.
+const SHORE_CELLS=32,SHORE_COLUMNS=96,SHORE_DZ=.25,SHORE_INNER=16.18;
+let shoreHydro=null;
+function initShoreHydro(){
+ const n=SHORE_CELLS*SHORE_COLUMNS;
+ const h=new Float32Array(n),q=new Float32Array(n),bed=new Float32Array(n);
+ for(let c=0;c<SHORE_COLUMNS;c++){
+  const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
+  for(let j=0;j<SHORE_CELLS;j++){
+   const z=coast+SHORE_INNER+(j+.5)*SHORE_DZ,k=c*SHORE_CELLS+j;
+   bed[k]=z<=coast+20.18?beachSurfaceHeight(x,z)-.025:-seabedDepth(x,z);
+   // Join the wet/dry beach to the submerged shelf without a bed step.
+   if(z>coast+20.18){
+    const f=Math.min(1,(z-coast-20.18)/1.5);
+    bed[k]*=f*f*(3-2*f);
+   }
+   h[k]=Math.max(0,-bed[k]);
+  }
+ }
+ return {h,q,bed,nextH:new Float32Array(n),nextQ:new Float32Array(n),fh:new Float32Array(SHORE_CELLS+1),fq:new Float32Array(SHORE_CELLS+1),forcing:new Float32Array(SHORE_COLUMNS),front:new Float32Array(SHORE_COLUMNS),speed:new Float32Array(SHORE_COLUMNS),last:NaN};
+}
+function stepShoreHydro(t){
+ const a=shoreHydro||(shoreHydro=initShoreHydro()),N=SHORE_CELLS;
+ const elapsed=Number.isFinite(a.last)?Math.min(.075,Math.max(0,t-a.last)):.025;
+ a.last=t;
+ for(let c=0;c<SHORE_COLUMNS;c++){
+  const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
+  a.forcing[c]=waveField(x,coast+25,t).height;
+ }
+ const steps=Math.max(1,Math.ceil(elapsed/.0125)),dt=elapsed/steps;
+ for(let step=0;step<steps;step++){
+  for(let c=0;c<SHORE_COLUMNS;c++){
+   const base=c*N;
+   a.fh[0]=0;a.fq[0]=0;
+   for(let j=1;j<=N;j++){
+    const l=base+j-1,r=Math.min(base+N-1,l+1);
+    const bl=a.bed[l],br=a.bed[r],b=Math.max(bl,br);
+    const hl=Math.max(0,a.h[l]+bl-b);
+    const hr=j===N?Math.max(0,a.forcing[c]-b):Math.max(0,a.h[r]+br-b);
+    const ul=a.h[l]>.001?Math.max(-2,Math.min(2,a.q[l]/a.h[l])):0;
+    const ur=j===N?0:(a.h[r]>.001?Math.max(-2,Math.min(2,a.q[r]/a.h[r])):0);
+    const speed=Math.max(Math.abs(ul)+Math.sqrt(9.81*hl),Math.abs(ur)+Math.sqrt(9.81*hr));
+    a.fh[j]=.5*(hl*ul+hr*ur-speed*(hr-hl));
+    a.fq[j]=.5*(hl*ul*ul+hr*ur*ur+4.905*(hl*hl+hr*hr)-speed*(hr*ur-hl*ul));
+   }
+   for(let j=0;j<N;j++){
+    const k=base+j,h=a.h[k],b=a.bed[k];
+    const left=j?Math.max(b,a.bed[k-1]):b,right=j<N-1?Math.max(b,a.bed[k+1]):b;
+    const hL=Math.max(0,h+b-left),hR=Math.max(0,h+b-right);
+    const fL=j?a.fq[j]+4.905*(h*h-hL*hL):4.905*h*h;
+    const fR=a.fq[j+1]+4.905*(h*h-hR*hR);
+    const nh=Math.max(0,h-dt/SHORE_DZ*(a.fh[j+1]-a.fh[j]));
+    let q=(a.q[k]-dt/SHORE_DZ*(fR-fL))*Math.exp(-dt*(1.2+3/(1+20*nh)));
+    if(nh<.0015)q=0;else q=Math.max(-2*nh,Math.min(2*nh,q));
+    a.nextH[k]=nh;a.nextQ[k]=q;
+   }
+  }
+  [a.h,a.nextH]=[a.nextH,a.h];[a.q,a.nextQ]=[a.nextQ,a.q];
+ }
+ for(let c=0;c<SHORE_COLUMNS;c++){
+  const base=c*N;let front=4,speed=0;
+  for(let j=0;j<N;j++){const k=base+j;if(a.h[k]>.008){front=(j+.5)*SHORE_DZ;speed=a.q[k]/Math.max(.008,a.h[k]);break;}}
+  const target=Math.max(-1,Math.min(3,4-front));
+  a.front[c]+=(target-a.front[c])*.28;
+  a.speed[c]=speed;
+ }
+ return a;
+}
 function updateTropicalShoreline(t){
- if(!shorelineFoamTexture)return;
+ if(!shorelineFoamTexture||!shoreSwashMesh||!shoreWetMesh)return;
  if(t-shorelineLast<.025)return;shorelineLast=t;
- // Sample incoming ocean elevation along the fixed beach, then evolve
- // asymmetric run-up and retreat with persistent local wetness.
- if(!shoreSwashMesh||!shoreWetMesh)return;
+ const hydro=stepShoreHydro(t);
  const p=shoreSwashMesh.geometry.attributes.position,w=shoreWetMesh.geometry.attributes.position;
  const stride=191,rows=19;
- const state=shoreSwashMesh.userData.swash||(shoreSwashMesh.userData.swash=new Float32Array(stride));
  const wet=shoreWetMesh.userData.wet||(shoreWetMesh.userData.wet=new Float32Array(stride));
+ let flow=0;
  for(let i=0;i<stride;i++){
-  const x=p.getX(i),coast=islandCoastZ(x);
-  const sea=waveField(x,coast+24.5,t).height;
-  const group=.82+.18*Math.sin(x*.13-t*.48);
-  const incoming=waveField(x,coast+28.0,t).height;
-  const target=Math.max(-.65,Math.min(1.7,(sea*.65+incoming*.35+.045)*5.0*group));
-  state[i]+=(target-state[i])*(target>state[i]?.14:.075);
-  wet[i]=Math.max(state[i],wet[i]-.012);
-  const front=20.18-state[i];
+  const x=p.getX(i),coast=islandCoastZ(x),u=i/(stride-1)*(SHORE_COLUMNS-1);
+  const c=Math.floor(u),c1=Math.min(SHORE_COLUMNS-1,c+1),f=u-c;
+  const runup=hydro.front[c]*(1-f)+hydro.front[c1]*f;
+  const velocity=hydro.speed[c]*(1-f)+hydro.speed[c1]*f;
+  flow+=velocity;
+  wet[i]=Math.max(runup,wet[i]-.009);
+  const front=20.18-runup;
   for(let j=0;j<rows;j++){
    const k=j*stride+i,v=j/(rows-1);
-   const z=coast+front+(v-.12)*(1.05+.65*Math.max(0,state[i]));
-   p.setXYZ(k,x,beachSurfaceHeight(x,z)+.006+.012*Math.sin(v*Math.PI),z);
-   const wz=coast+20.18-wet[i]-.22+v*(Math.max(.2,wet[i])+.48);
-   w.setXYZ(k,x,beachSurfaceHeight(x,wz)+.006,wz);
+   const z=coast+front+(v-.12)*(.75+.35*Math.min(1,Math.abs(velocity)));
+   p.setXYZ(k,x,beachSurfaceHeight(x,z)+.005+.008*Math.sin(v*Math.PI),z);
+   const wz=coast+20.18-wet[i]-.16+v*(Math.max(.2,wet[i])+.40);
+   w.setXYZ(k,x,beachSurfaceHeight(x,wz)+.004,wz);
   }
  }
  p.needsUpdate=true;w.needsUpdate=true;
- shorelineFoamTexture.offset.x=(t*.012)%1;
- shorelineFoamTexture.offset.y=(Math.sin(t*.22)*.018);
+ // Advect the existing foam band with the simulated mean cross-shore flow.
+ shorelineFoamTexture.offset.y=(shorelineFoamTexture.offset.y+flow/stride*.009)%1;
 }
 
 
@@ -9069,4 +9135,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.6 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.7 -->

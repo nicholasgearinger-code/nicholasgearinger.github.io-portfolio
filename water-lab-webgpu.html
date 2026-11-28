@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.0 Photon-driven caustics</title>
+<title>Rift Water Lab · WebGPU 28.14.1 Adaptive caustic projection</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2014,9 +2014,12 @@ function syncCausticProjection(force=false){
   }
   causticTextureMode=mode;return;
  }
- const cx=boat?.position.x??-3.2,cz=boat?.position.z??-13;
- if(!force&&causticTextureMode==='wave'&&
-    Math.hypot(cx-causticProjectionX,cz-causticProjectionZ)<.6)return;
+ const viewer=underwaterActive&&camera?camera.position:boat?.position;
+ const width=underwaterActive? (waterDepthAtBoat<7?16:32):64;
+ const step=width/8;
+ const cx=Math.round((viewer?.x??-3.2)/step)*step,cz=Math.round((viewer?.z??-13)/step)*step;
+ if(!force&&causticTextureMode==='wave'&&width===causticProjectionWidth&&cx===causticProjectionX&&cz===causticProjectionZ)return;
+ causticBuild=null;causticProjectionWidth=width;
  causticProjectionX=cx;causticProjectionZ=cz;
  const worldX=waterFloor.position.x,worldZ=waterFloor.position.z;
  const positions=waterFloor.geometry.attributes.position.array;
@@ -2408,10 +2411,10 @@ function dispatchCausticGPU(t){
    try{
     if(results[0].status==='rejected')throw results[0].reason;
     if(results[0].value)throw results[0].value;
-    if(causticGPU===f&&causticMode==='wave'&&quality===causticDetail&&cx===causticProjectionX&&cz===causticProjectionZ){
+    if(causticGPU===f&&causticMode==='wave'&&quality===causticDetail&&width===causticProjectionWidth&&cx===causticProjectionX&&cz===causticProjectionZ){
      const next=new Uint8Array(f.stage.getMappedRange());
      // Blend only in a matching world-space projection; never drag history with the boat.
-     if(f.historyX===cx&&f.historyZ===cz&&f.historySource===source&&(!refinedPhotonTransport||t-f.historyTime<.24)){
+     if(f.historyX===cx&&f.historyZ===cz&&f.historyWidth===width&&f.historySource===source&&(!refinedPhotonTransport||t-f.historyTime<.24)){
       for(let i=0;i<next.length;i+=4){
        if(refinedPhotonTransport){
         // Reject history on rapidly moving focal peaks, retain it only
@@ -2429,7 +2432,7 @@ function dispatchCausticGPU(t){
       }
      }
      else causticPixels.set(next);
-     f.historyX=cx;f.historyZ=cz;f.historySource=source;f.historyTime=t;
+     f.historyX=cx;f.historyZ=cz;f.historyWidth=width;f.historySource=source;f.historyTime=t;
      causticMap.needsUpdate=true;causticGPUFrames++;causticValidated=true;
     }
    }finally{f.stage.unmap();}
@@ -2717,7 +2720,7 @@ function dispatchTransmissionGPU(t,cx,cz,width){
   d.queue.submit([encoder.finish()]);f.pending=true;
   f.staging.mapAsync(GPUMapMode.READ).then(()=>{
    try{
-    if(transmissionGPU===f&&waveTransmissionMaterialActive&&causticMode==='wave'&&cx===causticProjectionX&&cz===causticProjectionZ&&a[3]===waterFloor.position.x&&a[4]===waterFloor.position.z){
+    if(transmissionGPU===f&&waveTransmissionMaterialActive&&causticMode==='wave'&&cx===causticProjectionX&&cz===causticProjectionZ&&width===causticProjectionWidth&&a[3]===waterFloor.position.x&&a[4]===waterFloor.position.z){
      waveTransmissionPixels.set(new Uint8Array(f.staging.getMappedRange()));waveTransmissionTexture.needsUpdate=true;transmissionGPUFrames++;
     }
    }finally{f.staging.unmap();}
@@ -2856,7 +2859,7 @@ function updateCausticLighting(cameraDepth=0){
  const emphasis=causticMode==='wave'?causticContrast:1;
  const emission=Math.max(0,Math.min(2.2,strength*(causticMode==='wave'?1.22:.75)*emphasis));
  floorCausticMaterial.emissiveIntensity=emission;
- if(floorCausticMaterial.userData.floorPhotonValid)floorCausticMaterial.userData.floorPhotonValid.value=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ?1:0;
+ if(floorCausticMaterial.userData.floorPhotonValid)floorCausticMaterial.userData.floorPhotonValid.value=causticGPUFrames>0&&causticGPU&&!causticGPUFault&&causticMode==='wave'&&causticGPU.historyX===causticProjectionX&&causticGPU.historyZ===causticProjectionZ&&causticGPU.historyWidth===causticProjectionWidth?1:0;
  if(continuousFloor){continuousFloor.origin.value.set(Number.isFinite(causticProjectionX)?causticProjectionX:0,Number.isFinite(causticProjectionZ)?causticProjectionZ:0);continuousFloor.controls.value.set(causticProjectionWidth,causticMode==='wave'&&enabled?emission:0,clockTime,Math.max(.4,waterClarity));continuousFloor.wave.value=causticMode==='wave'?1:0;continuousFloor.shadow.value=waveTransmissionMaterialActive?1:0;continuousFloor.lens.value.set(waveHeight,causticFocus);continuousFloor.absorption.value=Math.max(0,depthAbsorption);updateFloorFFTCurvature();}
  floorCausticMaterial.color.setScalar(causticMode==='wave'&&enabled?
    Math.max(.72,1-.12*causticContrast):1);
@@ -3081,7 +3084,7 @@ function setupContinuousFloor(mat,detail){
   const focusedLight=light.max(vec3(0)).mul(.52).add(vec3(.96,1,1).mul(fold.mul(.46).add(shoulderFold.mul(.12)))).min(vec3(1.10));
   let shapedLight=light.mul(float(1).sub(nearShore.mul(.72))).add(focusedLight.mul(nearShore.mul(.72)));
   if(mat.userData.floorPhotonValid){
-   const photonWeight=float(1).sub(smoothstep(.28,.44,q.length())).mul(mat.userData.floorPhotonValid).mul(.88);
+   const photonWeight=float(1).sub(smoothstep(.30,.46,q.length())).mul(mat.userData.floorPhotonValid).mul(.88);
    const deposited=local.rgb.pow(vec3(1.15)).mul(1.65);
    shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
   }
@@ -8949,4 +8952,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.1 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.52 Experimental unified dielectric interface</title>
+<title>Rift Water Lab · WebGPU 28.14.53 Isolated physical transmission diagnostic</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.52</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.53</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -704,6 +704,18 @@ function createOceanMaterial(options){
   })();
   mat.emissiveNode=materialEmissive.add(reflected.mul(interfaceReflectance).mul(wet).mul(directionalUnderside?.45:1))
    .add(vec3(1,.96,.88).mul(glint)).add(directionalSky).add(vec3(1,.91,.76).mul(sunTrack)).add(legacyCrest).add(waveVolume).add(lensGlow);
+  if(new URLSearchParams(location.search).has('transmissionProbe')){
+   // Deliberately exaggerated diagnostic: remove every custom optical color
+   // and emissive contribution while retaining the animated mesh.
+   mat.colorNode=vec3(1);
+   mat.emissiveNode=vec3(0);
+   mat.transmissionNode=float(1);
+   mat.thicknessNode=float(0);
+   mat.roughnessNode=float(.025);
+   mat.transmission=1;
+   mat.userData.shoreTransmission=true;
+   mat.userData.transmissionProbe=true;
+  }
   return mat;
  }catch(e){mat?.dispose();console.warn('Angle optics fallback:',e);return new THREE.MeshPhysicalMaterial(options);}
 }
@@ -10035,13 +10047,14 @@ async function init3D(forceWebGL=false){
   }
   profile.lighting+=performance.now()-profileMark;profileMark=performance.now();
   try{
-   const useScreen=updateScreenSpaceLighting();
+   const useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe');
    updateUnderwaterMirror(clockTime);
    updateRCThickness(clockTime);
    syncLocalWaterOptics();
    updateHullScreen(clockTime);
    const pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
    if(!window.__waterFirstFrame){
+    if(oceanURLParams.has('transmissionProbe'))$('resolution').textContent='Transmission probe: '+(waterNearMaterial?.userData.transmissionProbe?'node active · T='+waterNearMaterial.transmission:'material fallback · probe unavailable');
     window.__waterFirstFrame=true;
     window.__waterLoading?.progress(94,'Finishing first frame…');
     Promise.resolve(pending).then(()=>window.__waterLoading?.complete()).catch(error=>{
@@ -10137,4 +10150,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.52 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.53 -->

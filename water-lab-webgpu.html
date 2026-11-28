@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.17.3 Scale-aware anisotropic water optics</title>
+<title>Rift Water Lab · WebGPU 28.18.0 Wave illumination and self-shadowing</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.18.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -300,6 +300,7 @@ const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
 const naturalSurfaceOptics=!new URLSearchParams(location.search).has('patternedSurface');
 const scaleAwareOptics=!new URLSearchParams(location.search).has('oldMicrofacet');
+const waveIlluminationEnabled=!new URLSearchParams(location.search).has('oldWaveLighting');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -428,13 +429,31 @@ function updateColorProbe(t){
       const Vworld=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
       const sun=vec3(16,35,8).normalize();
       const facingSun=opticalWorldNormal.normalize().dot(sun).max(0);
+      // Local geometric masking: use resolved wave orientation, not a painted shadow pattern.
+      const macroNormal=oceanTSL.normalWorld.normalize();
+      const macroSun=macroNormal.dot(sun);
+      const macroView=macroNormal.dot(Vworld).abs();
+      const waveVisibility=waveIlluminationEnabled?soft(-.12,.65,macroSun).mul(.55).add(.45):float(1);
+      const faceVisibility=waveIlluminationEnabled?soft(.015,.35,macroView).mul(.20).add(.80):float(1);
       const forward=Vworld.negate().dot(sun).max(0).pow(4);
       // Approximate single scattering within a finite optical column, with a
       // short-path forward lobe for illuminated, thin wave faces.
       const thin=opticalPath.mul(-.32).exp().mul(float(1).sub(opticalPath.mul(-1.6).exp()));
       const deep=soft(3,22,opticalPath);
       const scatterTint=vec3(.018,.22,.27).mul(float(1).sub(deep)).add(vec3(.008,.075,.17).mul(deep));
-      const waterRadiance=scatterTint.mul(vec3(1).sub(trans)).mul(facingSun.mul(.38).add(.62)).add(vec3(.025,.22,.17).mul(thin).mul(forward.mul(.8).add(.2)).mul(facingSun));
+      let waterRadiance=scatterTint.mul(vec3(1).sub(trans)).mul(facingSun.mul(.38).add(.62)).add(vec3(.025,.22,.17).mul(thin).mul(forward.mul(.8).add(.2)).mul(facingSun));
+      if(waveIlluminationEnabled){
+       // Finite-column single scattering: sunlight attenuates on entry and
+       // along the approximate exit path. The crest proxy is geometric.
+       const crest=oceanTSL.positionWorld.y.max(0);
+       const tilt=float(1).sub(macroNormal.y.abs().clamp(0,1));
+       const crestMask=soft(.08,.65,crest).mul(soft(.025,.28,tilt));
+       const shortColumn=opticalPath.min(3).mul(.45).add(.12);
+       const attenuation=sharedSurfaceSigma.mul(shortColumn).negate().exp();
+       const backlight=Vworld.negate().dot(sun).max(0).pow(3).mul(.75).add(.25);
+       const glow=vec3(.035,.25,.21).mul(attenuation).mul(crestMask).mul(backlight).mul(waveVisibility).mul(cosine.mul(.75).add(.25));
+       waterRadiance=waterRadiance.mul(waveVisibility).add(glow);
+      }
       const displacedColor=texture(colorProbeTarget.texture,refractedUV).rgb;
       const transmittedColor=depthSafeReconstruction?captured.mul(float(1).sub(safeWeight)).add(displacedColor.mul(safeWeight)):displacedColor;
       const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
@@ -464,7 +483,7 @@ function updateColorProbe(t){
        const below=R.y.negate().mul(5).clamp(0,1);
        reflectedSky=aboveSky.mul(float(1).sub(below)).add(vec3(.025,.13,.18).mul(below));
       }
-      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel));
+      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(faceVisibility));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
        const half=view.add(vec3(16,35,8).normalize()).normalize();
@@ -496,7 +515,7 @@ function updateColorProbe(t){
         const energy=D.mul(G).mul(F).div(nv.mul(4).max(.04)).mul(liveMicroControls.z.clamp(0,2));
         solar=scaleAwareOptics?energy.div(energy.mul(1.2).add(1)):energy.min(.65);
        }
-       opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar));
+       opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar).mul(waveVisibility));
       }
       const coverage=depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
@@ -10456,4 +10475,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.17.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.18.0 -->

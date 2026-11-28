@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.18 Solid island and camera collision</title>
+<title>Rift Water Lab · WebGPU 28.14.19 Coastal plunging crests and advected whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.18</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.19</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3393,7 +3393,9 @@ function stepShoreHydro(t){
  a.last=t;
  for(let c=0;c<SHORE_COLUMNS;c++){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
-  a.forcing[c]=waveField(x,coast+SHORE_INNER+SHORE_CELLS*SHORE_DZ,t).height;
+  // Sample incoming swell outside the heavily attenuated surf zone.
+  const incoming=waveField(x,coast+20.18+28,t).height;
+  a.forcing[c]=Math.max(-.18,Math.min(.36,incoming*1.65));
  }
  const steps=Math.max(1,Math.ceil(elapsed/.0125)),dt=elapsed/steps;
  for(let step=0;step<steps;step++){
@@ -3481,8 +3483,9 @@ function stepShoreHydro(t){
 // Bilinear reconstruction of the coastal solver, including the slope
 // of the bore front. Shared by the rendered surface and waterline sampler.
 const shoreSurfaceSample={height:0,sx:0,sz:0,foam:0,weight:0};
+const coastalFlowSample={};
 function sampleShoreBore(x,z,out=shoreSurfaceSample){
- out.height=out.sx=out.sz=out.foam=out.weight=out.depth=0;
+ out.height=out.sx=out.sz=out.foam=out.weight=out.depth=out.vx=out.vz=0;
  const a=shoreHydro;if(!a||Math.abs(x)>=65)return out;
  const d=z-islandCoastZ(x)-SHORE_INNER;
  if(d<0||d>=SHORE_CELLS*SHORE_DZ)return out;
@@ -3502,12 +3505,15 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  out.sz=(far-near)/SHORE_DZ;
  out.sx=((h1-h0)*(1-g)+(h3-h2)*g)*(SHORE_COLUMNS-1)/130-out.sz*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
  out.foam=foam*wet;
+ out.vx=mix4(a.p)/Math.max(.015,depth);
+ out.vz=mix4(a.q)/Math.max(.015,depth)+out.vx*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
  return out;
 }
 function updateTropicalShoreline(t){
  if(!shorelineFoamTexture||!shoreSwashMesh||!shoreWetMesh)return;
  if(t-shorelineLast<.025)return;shorelineLast=t;
  const hydro=stepShoreHydro(t);
+ updateCoastalBreakers(hydro,t);
  const p=shoreSwashMesh.geometry.attributes.position,w=shoreWetMesh.geometry.attributes.position;
  const stride=191,rows=19;
  const wet=shoreWetMesh.userData.wet||(shoreWetMesh.userData.wet=new Float32Array(stride));
@@ -3947,7 +3953,7 @@ function sampleFinalWaterSurface(x,z,t){
   for(const p of plungePool){
    const px=bx-p.x,pz=bz-p.z;
    if(crestFold(px*p.fx+pz*p.fz,px*p.fz-pz*p.fx,p,interfaceFoldScratch)){
-    dx+=p.fx*interfaceFoldScratch.forward*fade;dz+=p.fz*interfaceFoldScratch.forward*fade;
+    dx+=p.fx*interfaceFoldScratch.forward*(p.coastal?1:fade);dz+=p.fz*interfaceFoldScratch.forward*(p.coastal?1:fade);
    }
   }
   bx=x-dx;bz=z-dz;
@@ -3958,7 +3964,7 @@ function sampleFinalWaterSurface(x,z,t){
  const fade=oceanFieldSupport(x,z,36,4);
  for(const p of plungePool){
   const px=bx-p.x,pz=bz-p.z;
-  if(crestFold(px*p.fx+pz*p.fz,px*p.fz-pz*p.fx,p,interfaceFoldScratch))h+=interfaceFoldScratch.up*fade;
+  if(crestFold(px*p.fx+pz*p.fz,px*p.fz-pz*p.fx,p,interfaceFoldScratch))h+=interfaceFoldScratch.up*(p.coastal?1:fade);
  }
  return Number.isFinite(h)?h:0;
 }
@@ -4619,14 +4625,15 @@ function updateWhitewaterSpray(dt,t){
    if(p.y<boat.position.y+.15&&p.y>boat.position.y-.65&&hullFootprint(lx,lz,-.12)){whitewaterSpray.splice(i,1);continue;}
   }
   if(!Number.isFinite(p.waterY)||t-p.waterTime>.045||p.y<p.waterY+.18){p.waterY=oceanHeight(p.x,p.z,t)+rcSurfaceOffset(p.x,p.z)*localWaterBlend(Math.hypot(p.x-boat.position.x,p.z-boat.position.z));p.waterTime=t;}
-  const water=p.waterY;
+  const surf=sampleShoreBore(p.x,p.z,coastalFlowSample);
+  const water=surf.weight>.15?Math.max(surf.height,islandContainsWorldPoint(p.x,p.z)?beachGround(p.x,p.z): -seabedDepth(p.x,p.z)):p.waterY;
   if(p.y<=water&&p.age>.04){
    if(p.kind===0&&sprayImpacts.length<128)sprayImpacts.push({x:p.x,z:p.z,energy:Math.min(1,Math.abs(p.vy)*.18*p.energy)});
    if(p.spill){spawnFoamParcel(p.x,p.z,Math.min(1,p.energy)*foamStrength,p.vx*.3,p.vz*.3);if(entryAirQueue.length<12)entryAirQueue.push({x:p.x,z:p.z,energy:p.energy*.4,age:0});}
    else if(p.hullImpact&&p.kind===0&&bubbleHash(i+Math.floor(t*100))>.88){spawnFoamParcel(p.x,p.z,Math.min(1,p.energy)*foamStrength*.35,p.vx*.3,p.vz*.3);}
    whitewaterSpray.splice(i,1);continue;
   }
-  if(p.age>p.life||Math.hypot(p.x-boat.position.x,p.z-boat.position.z)>19){whitewaterSpray.splice(i,1);continue;}
+  if(p.age>p.life||Math.min(Math.hypot(p.x-boat.position.x,p.z-boat.position.z),walkMode&&player?Math.hypot(p.x-player.position.x,p.z-player.position.z):Infinity)>25){whitewaterSpray.splice(i,1);continue;}
   const n=counts[p.kind]++,geo=sprayBatches[p.kind].geometry,a=geo.attributes.position.array,c=geo.attributes.color.array;
   a[n*3]=p.x;a[n*3+1]=p.y;a[n*3+2]=p.z;
   const light=shadowReady?shadowSample(shadowField,p.x,p.z,1):1;c[n*4]=.68+.22*light;c[n*4+1]=.81+.15*light;c[n*4+2]=.86+.14*light;c[n*4+3]=Math.max(0,Math.min(1,p.age*18,(p.life-p.age)*3));
@@ -5292,6 +5299,8 @@ function runupSurface(x,z,out){
 const runupSample={height:0,sx:0,sz:0};
 
 function sharedFoamFlow(x,z,t,out){
+ const coastal=sampleShoreBore(x,z,coastalFlowSample);
+ if(coastal.weight>.15){out.x=coastal.vx;out.z=coastal.vz;return out;}
  if(flowReady){out.x=flowSample(flowU,x,z);out.z=flowSample(flowV,x,z);}
  else{breakerCurl(x,z,t,out);out.x*=.5;out.z*=.5;}
  return out;
@@ -6366,6 +6375,32 @@ function emitCrestParcels(p,t){
  }
 }
 
+// Resolve a limited number of actual coastal crest events from the
+// shallow-water momentum and depth field, independent of boat position.
+let shoreBreakLast=-100;
+function updateCoastalBreakers(a,t){
+ if(breakingMode!=='advanced'||breakingIntensity<.05||t-shoreBreakLast<.16)return;
+ shoreBreakLast=t;
+ const actor=walkMode&&player?player:boat;if(!actor)return;
+ const cap=simTier===2?2:simTier===1?3:4;
+ if(plungePool.filter(p=>p.coastal).length>=cap)return;
+ let best=null,score=.035;
+ for(let c=1;c<SHORE_COLUMNS-1;c+=2){
+  const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
+  for(let j=17;j<SHORE_CELLS-2;j++){
+   const k=c*SHORE_CELLS+j,h=a.h[k],z=coast+SHORE_INNER+(j+.5)*SHORE_DZ;
+   if(h<.055||a.solid[k]||Math.hypot(x-actor.position.x,z-actor.position.z)>28)continue;
+   const u=-a.q[k]/Math.max(.015,h),eta=h+a.bed[k];
+   const steep=Math.max(0,(eta-a.h[k-1]-a.bed[k-1])/SHORE_DZ);
+   const energy=Math.max(a.breaker[k]*.65,steep*.8)*Math.max(0,u)*Math.sqrt(h);
+   if(energy<=score||plungePool.some(p=>Math.hypot(p.x-x,p.z-z)<3.2))continue;
+   score=energy;best={x,z,h,u,eta};
+  }
+ }
+ if(!best)return;
+ const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1),inv=1/Math.hypot(1,slope);
+ plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:1.35,height:Math.max(.11,Math.min(.52,best.h*.85,Math.max(.12,best.eta)*1.2)),width:3.8,shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
+}
 function updatePlunges(dt,t){
  if(!boat||breakingMode!=='advanced'||breakingIntensity<.05){clearPlunges();return;}
  const budget=simTier===2?1:simTier===1?2:3;
@@ -6391,11 +6426,13 @@ function updatePlunges(dt,t){
  }
  for(let i=plungePool.length-1;i>=0;i--){
   const p=plungePool[i];p.age+=dt;const a=p.age/p.life;
-  if(a>=1||Math.hypot(p.x-boat.position.x,p.z-boat.position.z)>13){plungePool.splice(i,1);continue;}
+  const observer=p.coastal&&walkMode&&player?player:boat;
+  if(a>=1||Math.hypot(p.x-observer.position.x,p.z-observer.position.z)>(p.coastal?32:13)){plungePool.splice(i,1);continue;}
   const waterColumn=Math.max(.2,seabedDepth(p.x,p.z));
   const travelSpeed=Math.min(p.speed,Math.sqrt(9.81*waterColumn));
   p.x+=p.fx*travelSpeed*dt;p.z+=p.fz*travelSpeed*dt;
-  if(waterColumn<.28){plungePool.splice(i,1);continue;}
+  if(!p.coastal&&waterColumn<.28){plungePool.splice(i,1);continue;}
+  if(p.coastal&&p.z<islandCoastZ(p.x)+16.4){plungePool.splice(i,1);continue;}
   emitCrestParcels(p,t);
   // Approximate collapse impulse; a reconstructed liquid surface is needed for exact contact.
   const flight=Math.max(0,p.age-.32*p.life);
@@ -6407,7 +6444,8 @@ function updatePlunges(dt,t){
     crestFold(root,side,p,breakerFoldScratch);
     const landing=root+Math.min(p.height*1.9,Math.sqrt(9.81*p.height)*.72*flight)*.70+travelSpeed*.08;
     const x=p.x+p.fx*landing+p.fz*side,z=p.z+p.fz*landing-p.fx*side;
-    if(seabedDepth(x,z)<.18)continue;
+    if(!p.coastal&&seabedDepth(x,z)<.18)continue;
+    if(p.coastal&&shoreHydro){const c=Math.max(0,Math.min(SHORE_COLUMNS-1,Math.round((x+65)/130*(SHORE_COLUMNS-1)))),j=Math.max(0,Math.min(SHORE_CELLS-1,Math.floor((z-islandCoastZ(x)-SHORE_INNER)/SHORE_DZ)));const k=c*SHORE_CELLS+j;if(!shoreHydro.solid[k])shoreHydro.breaker[k]=Math.min(1,shoreHydro.breaker[k]+.8);}
     const impactSpeed=Math.max(0,9.81*flight-Math.sqrt(9.81*p.height)*.48);
     const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed),age:0,fx:p.fx,fz:p.fz,plunge:true};
     entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);for(let n=0;n<4;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
@@ -6417,13 +6455,13 @@ function updatePlunges(dt,t){
  }
 }
 function deformConnectedCrest(x,z,arr,i,fade){
- if(fade<=0)return false;
  let changed=false;
  for(const p of plungePool){
   const dx=x-p.x,dz=z-p.z,along=dx*p.fx+dz*p.fz,side=dx*p.fz-dz*p.fx;
   if(!crestFold(along,side,p,crestOffset))continue;
   const reconstructed=1; // Keep the continuous ocean intact beneath localized reconstructed liquid.
-  arr[i]+=p.fx*crestOffset.forward*fade*reconstructed;arr[i+1]+=crestOffset.up*fade*reconstructed;arr[i+2]+=p.fz*crestOffset.forward*fade*reconstructed;changed=true;
+  const support=p.coastal?1:fade;if(support<=0)continue;
+  arr[i]+=p.fx*crestOffset.forward*support*reconstructed;arr[i+1]+=crestOffset.up*support*reconstructed;arr[i+2]+=p.fz*crestOffset.forward*support*reconstructed;changed=true;
  }
  return changed;
 }
@@ -7826,7 +7864,7 @@ function animateWaves(t){
    oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);continue;
   }
   const fade=oceanFieldSupport(wx,wz,36,4);
-  if(fade<=0){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);deformationWeights[i/3]=0;continue;}
+  if(fade<=0){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;if(plungePool.some(p=>p.coastal)&&deformConnectedCrest(x,z,arr,i,0))crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);deformationWeights[i/3]=0;continue;}
   arr[i]=px+wave.dx;arr[i+2]=pz+wave.dz;
   arr[i+1]=waterY;
   if(liquidLift>.002)crestVertices++;
@@ -9397,4 +9435,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.18 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.19 -->

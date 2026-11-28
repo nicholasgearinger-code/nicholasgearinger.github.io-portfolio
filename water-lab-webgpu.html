@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.13 Dedicated swim control</title>
+<title>Rift Water Lab · WebGPU 28.14.14 Instant return to boat</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.13</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.14</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7934,9 +7934,17 @@ function setWalkMode(enabled,forceSwim=false){
   walkHeading=boatHeading;player.rotation.y=walkHeading;player.visible=true;walkMode=true;boatSpeed=0;setDriveMode('stop');
   $('swimButton').hidden=true;$('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
  }else{
-  if(Math.hypot(player.position.x-boat.position.x,player.position.z-boat.position.z)>7){$('log').textContent='Swim or walk closer to the boat to board it.';return;}
-  walkMode=false;swimMode=false;player.visible=false;walkForward=walkLeft=walkRight=false;if(cameraMode==='first'){cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';}
-  boat.position.y=Math.max(.55,oceanHeight(boat.position.x,boat.position.z,clockTime)+.35);vy=0;boatSpeed=0;boatHeading=walkHeading;boat.rotation.y=boatHeading;
+  // Instant return from any depth or distance; leave the boat at its
+  // original world position and preserve its sailing heading.
+  walkMode=false;swimMode=false;swimVY=0;player.visible=false;walkForward=walkLeft=walkRight=false;
+  releaseJoystick();pressed.clear();setDriveMode('stop');
+  cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('modeSwitch').setAttribute('aria-pressed','true');
+  boat.position.y=Math.max(.55,oceanHeight(boat.position.x,boat.position.z,clockTime)+.35);vy=0;boatSpeed=0;boat.rotation.y=boatHeading;
+  resetCamera();
+  const angle=orbitYaw+boatHeading,horizontal=orbitDistance*Math.cos(orbitPitch);
+  camera.position.set(cameraTarget.x+Math.sin(angle)*horizontal,cameraTarget.y+Math.sin(orbitPitch)*orbitDistance,cameraTarget.z+Math.cos(angle)*horizontal);
+  camera.lookAt(cameraTarget.x,cameraTarget.y,cameraTarget.z);
+  $('log').textContent='Returned to boat · ready to sail';
   $('swimButton').hidden=false;$('leaveBoat').textContent='Leave boat';$('buoyancyState').textContent='Boat: 4-point floating + sailing';
  }
 }
@@ -9300,4 +9308,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.13 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.14 -->

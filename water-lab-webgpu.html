@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.18.1 Reciprocal wave interface lighting</title>
+<title>Rift Water Lab · WebGPU 28.19.0 Shared geometry light transport preview</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.18.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -302,6 +302,7 @@ const naturalSurfaceOptics=!new URLSearchParams(location.search).has('patternedS
 const scaleAwareOptics=!new URLSearchParams(location.search).has('oldMicrofacet');
 const waveIlluminationEnabled=!new URLSearchParams(location.search).has('oldWaveLighting');
 const reciprocalWaveLight=!new URLSearchParams(location.search).has('oldCeilingLighting');
+const geometryTransportEnabled=new URLSearchParams(location.search).has('geometryTransport');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -2535,6 +2536,14 @@ function syncCausticProjection(force=false){
  // linked caustic filaments; no high-cost per-output-pixel Hessian/FFT.
 
 let causticGPU=null,causticGPUStarting=false,causticGPUFault='',causticGPUFrames=0;
+const OPTICAL_GRID=24;
+// Low-resolution height snapshot from the same interface sampler used by the camera.
+// The GPU derives slopes and traces photons from this field; no extra scene render.
+function fillOpticalGeometry(f,cx,cz,width,t){
+ const span=width*1.25,step=span/(OPTICAL_GRID-1);
+ for(let z=0;z<OPTICAL_GRID;z++)for(let x=0;x<OPTICAL_GRID;x++)f.geometry[z*OPTICAL_GRID+x]=sampleFinalWaterSurface(cx-span*.5+x*step,cz-span*.5+z*step,t);
+ f.d.queue.writeBuffer(f.geometryBuffer,0,f.geometry);
+}
 const causticGPUCode=`
 const N:u32=${CAUSTIC_SIZE}u;
 const NF:f32=${CAUSTIC_SIZE}.0;
@@ -2542,6 +2551,12 @@ const NF:f32=${CAUSTIC_SIZE}.0;
 @group(0) @binding(1) var<storage,read> fft:array<f32>;
 @group(0) @binding(2) var<storage,read_write> energy:array<atomic<u32>>;
 @group(0) @binding(3) var<storage,read_write> result:array<u32>;
+@group(0) @binding(4) var<storage,read> opticalGeometry:array<f32>;
+fn geometryHeight(world:vec2f)->f32{
+ let q=clamp((world-vec2f(p[1],p[2]))/(p[3]*1.25)+vec2f(.5),vec2f(0.0),vec2f(1.0))*23.0;
+ let i=vec2u(min(floor(q),vec2f(22.0)));let f=q-vec2f(i);let k=i.y*24u+i.x;
+ return mix(mix(opticalGeometry[k],opticalGeometry[k+1u],f.x),mix(opticalGeometry[k+24u],opticalGeometry[k+25u],f.x),f.y);
+}
 fn spectral(xz:vec2f)->f32{
  let uv=fract(xz/96.0)*64.0;let ij=vec2u(floor(uv));let f=fract(uv);
  let x=ij.x%64u;let y=ij.y%64u;let xx=(x+1u)%64u;let yy=(y+1u)%64u;
@@ -2665,6 +2680,12 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
    slope+=wave*a*cos(phase);elevation+=a*sin(phase);
   }
  }
+ // Preserve high-frequency analytical focusing while coupling coarse wave geometry.
+ if(p[81]>0.5){
+  let h=p[3]*1.25/23.0;
+  let g=vec2f(geometryHeight(world+vec2f(h,0.0))-geometryHeight(world-vec2f(h,0.0)),geometryHeight(world+vec2f(0.0,h))-geometryHeight(world-vec2f(0.0,h)))/(2.0*h);
+  slope=mix(slope,g,0.30);elevation=mix(elevation,geometryHeight(world),0.65);
+ }
  let normal=normalize(vec3f(-slope.x,1.0,-slope.y));
  var incident=normalize(vec3f(-16.0,-35.0,-8.0));
  // Stratified finite solar disc (0.266 degree angular radius).
@@ -2675,6 +2696,16 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   let tangent=normalize(cross(incident,vec3f(0.0,1.0,0.0)));
   let bitangent=normalize(cross(incident,tangent));
   incident=normalize(incident+radius*(cos(angle)*tangent+sin(angle)*bitangent));
+ }
+ var waveVisibility=1.0;
+ if(p[81]>0.5){
+  let towardSun=-incident;let start=geometryHeight(world);
+  for(var j=1u;j<=3u;j++){
+   let distance=f32(j)*1.5;
+   let q=world+towardSun.xz*distance;
+   let obstruction=geometryHeight(q)-(start+towardSun.y*distance);
+   waveVisibility=min(waveVisibility,1.0-0.75*smoothstep(0.02,0.35,obstruction));
+  }
  }
  let ray=refract(incident,normal,1.0/${WATER_IOR});
  let flatRay=refract(incident,vec3f(0.0,1.0,0.0),1.0/${WATER_IOR});
@@ -2698,7 +2729,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let incidence=clamp(dot(-incident,normal),0.0,1.0);
  // Fresnel transmission, with per-stratum energy normalized by area.
  let fresnel=${WATER_F0.toFixed(8)}+${(1-WATER_F0).toFixed(8)}*pow(1.0-incidence,5.0);
- let e=exp(-path*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0]);
+ let e=exp(-path*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0])*waveVisibility;
  if(p[12]>0.5){
   let nearest=vec2i(floor(hit+vec2f(0.5)));
   let q=hit-vec2f(nearest);
@@ -2759,7 +2790,7 @@ function lightFieldCode(){
   let hit=vec2f(receiver.x-p[1],p[2]-receiver.y)*NF/p[3]+(NF*0.5-0.5);
   let ij=vec2i(floor(hit));if(any(ij<vec2i(1))||any(ij>=vec2i(i32(N)-1))){continue;}
   let f=fract(hit);let k=layer*N*N+u32(ij.y)*N+u32(ij.x);
-  let e=exp(-travel*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0]);
+  let e=exp(-travel*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0])*waveVisibility;
   deposit(k,e*(1.0-f.x)*(1.0-f.y));deposit(k+1u,e*f.x*(1.0-f.y));
   deposit(k+N,e*(1.0-f.x)*f.y);deposit(k+N+1u,e*f.x*f.y);
  }
@@ -2813,7 +2844,7 @@ async function initLightGPU(f){
  try{
   const d=f.d,m=d.createShaderModule({code:lightFieldCode()}),info=await m.getCompilationInfo();
   if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
-  const layout=d.createBindGroupLayout({entries:[0,1,2,3].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2?'read-only-storage':'storage'}}))});
+  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2||binding===4?'read-only-storage':'storage'}}))});
   const pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
@@ -2821,7 +2852,7 @@ async function initLightGPU(f){
   const result=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
   const stage=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
   const params=d.createBuffer({size:84*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-  const group=d.createBindGroup({layout,entries:[params,f.fft,energy,result].map((buffer,binding)=>({binding,resource:{buffer}}))});
+  const group=d.createBindGroup({layout,entries:[params,f.fft,energy,result,f.geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
   let native=null;
   if(LIGHT_DIRECT&&rendererGPUDevice()===d){
    try{
@@ -2902,7 +2933,7 @@ async function initCausticGPU(){
  try{
   const m=d.createShaderModule({code:causticGPUCode}),info=await m.getCompilationInfo();
   if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
-  const layout=d.createBindGroupLayout({entries:[0,1,2,3].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2?'read-only-storage':'storage'}}))});
+  const layout=d.createBindGroupLayout({entries:[0,1,2,3,4].map(binding=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding<2||binding===4?'read-only-storage':'storage'}}))});
   const pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
@@ -2911,8 +2942,9 @@ async function initCausticGPU(){
   const params=alloc(84*4,input),fft=alloc(4096*4,input),energy=alloc(CAUSTIC_BYTES,input);
   const result=alloc(CAUSTIC_BYTES,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC);
   const stage=alloc(CAUSTIC_BYTES,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
-  const group=d.createBindGroup({layout,entries:[params,fft,energy,result].map((buffer,binding)=>({binding,resource:{buffer}}))});
-  causticGPU={d,trace,shade,params,fft,energy,result,stage,group,p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
+  const geometryBuffer=alloc(OPTICAL_GRID*OPTICAL_GRID*4,input);
+  const group=d.createBindGroup({layout,entries:[params,fft,energy,result,geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
+  causticGPU={d,trace,shade,params,fft,energy,result,stage,group,geometryBuffer,geometry:new Float32Array(OPTICAL_GRID*OPTICAL_GRID),p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
   d.lost.then(()=>{causticGPUFault='device lost';causticGPU=null;});
  }catch(e){causticGPUFault=String(e?.message||e);console.warn('GPU caustics fallback',e);}
  finally{causticGPUStarting=false;}
@@ -2940,6 +2972,8 @@ function dispatchCausticGPU(t){
    for(let y=0;y<64;y++)for(let x=0;x<64;x++)f.field[y*64+x]=gpuFFT.sample(x*1.5,y*1.5);
    d.queue.writeBuffer(f.fft,0,f.field);f.fftFrame=gpuFFT.frameCount;f.fftOwner=gpuFFT;
   }
+  a[81]=0;
+  if(geometryTransportEnabled){try{fillOpticalGeometry(f,cx,cz,width,t);a[81]=1;}catch(e){console.warn('Geometry transport sample fallback',e);}}
   d.queue.writeBuffer(f.params,0,a);d.pushErrorScope('validation');scoped=true;
   const enc=d.createCommandEncoder();enc.clearBuffer(f.energy);
   for(const [pipeline,n] of [[f.trace,Math.ceil(source/8)],[f.shade,Math.ceil(CAUSTIC_SIZE/8)]]){
@@ -10486,4 +10520,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.18.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.0 -->

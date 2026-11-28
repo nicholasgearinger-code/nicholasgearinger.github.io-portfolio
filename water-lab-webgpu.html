@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.16 Camera-relative exploration movement</title>
+<title>Rift Water Lab · WebGPU 28.14.17 Third-person swimming transitions</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.16</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.17</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7869,7 +7869,7 @@ function animateWaves(t){
 
 function resetBoat(){
  if(!boat)return;
- if(walkMode){walkMode=false;swimMode=false;if(player)player.visible=false;cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('leaveBoat').textContent='Leave boat';$('swimButton').hidden=false;}
+ if(walkMode){walkMode=false;swimMode=false;if(player)player.visible=false;cameraMode='chase';$('modeSwitch').textContent='Camera: Chase';$('leaveBoat').textContent='Leave boat';syncSwimButton();}
  boat.position.set(-3.2,.6,-13);
  boat.rotation.set(0,0,0);vy=0;pitchV=0;rollV=0;
  boatHeading=0;boatSpeed=0;rudder=0;driveMode='stop';totalTravel=0;previousBoatHeading=0;turnVelocity=0;wakeSolver?.clear();wakeTrail=[];trailElapsed=0;kelvinPackets.length=0;kelvinClock=kelvinPeak=0;kwReady=false;shadowReady=false;entryEvents.length=0;entryAirQueue.length=0;entryCooldown=entryCount=entryEnergy=entryImpulse=0;
@@ -7925,7 +7925,7 @@ function setWalkMode(enabled,forceSwim=false){
    if(isWalkableIslandPoint(x,z)){z=islandCoastZ(x)+21.5;}
    swimEye=sampleFinalWaterSurface(x,z,clockTime)+.12;player.position.set(x,swimEye-.85,z);swimMode=true;swimVY=0;cameraMode='first';firstYaw=boatHeading;firstPitch=0;$('modeSwitch').textContent='Camera: First person';}
   playerVX=playerVZ=0;walkHeading=boatHeading;player.rotation.y=walkHeading;player.visible=true;walkMode=true;boatSpeed=0;setDriveMode('stop');
-  $('swimButton').hidden=true;$('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
+  syncSwimButton();$('leaveBoat').textContent='Return to boat';$('buoyancyState').textContent=swimMode?'Swimming · drag to look':'On foot · joystick movement';
  }else{
   // Instant return from any depth or distance; leave the boat at its
   // original world position and preserve its sailing heading.
@@ -7938,7 +7938,7 @@ function setWalkMode(enabled,forceSwim=false){
   camera.position.set(cameraTarget.x+Math.sin(angle)*horizontal,cameraTarget.y+Math.sin(orbitPitch)*orbitDistance,cameraTarget.z+Math.cos(angle)*horizontal);
   camera.lookAt(cameraTarget.x,cameraTarget.y,cameraTarget.z);
   $('log').textContent='Returned to boat · ready to sail';
-  $('swimButton').hidden=false;$('leaveBoat').textContent='Leave boat';$('buoyancyState').textContent='Boat: 4-point floating + sailing';
+  syncSwimButton();$('leaveBoat').textContent='Leave boat';$('buoyancyState').textContent='Boat: 4-point floating + sailing';
  }
 }
 function stepPlayer(dt){
@@ -7948,7 +7948,7 @@ function stepPlayer(dt){
  // Camera-relative translation in every exploration view. Looking is
  // independent of movement; diagonal input never increases top speed.
  const yaw=first?firstYaw:orbitYaw+(cameraMode==='chase'?walkHeading:0);
- const pitch=first&&swimMode?firstPitch:0;
+ const pitch=swimMode?(first?firstPitch:Math.max(-1.15,Math.min(1.15,-orbitPitch))):0;
  const norm=Math.max(1,Math.hypot(joystickX,joystickY));
  const f=joystickY/norm,side=joystickX/norm;
  const speed=swimMode?2.8:3.6;
@@ -7966,7 +7966,7 @@ function stepPlayer(dt){
  const depth=surface-ground;
  swimMode=!land||depth>(wasSwimming?.35:.60);
  if(swimMode){
-  if(!wasSwimming){swimEye=surface+.12;swimVY=0;}
+  if(!wasSwimming){swimEye=surface+.12;swimVY=0;if(!first)orbitPitch=0;}
   const target=f*Math.sin(pitch)*speed;
   swimVY+=(target-swimVY)*(1-Math.exp(-dt*6));
   swimEye+=swimVY*dt;
@@ -7976,7 +7976,7 @@ function stepPlayer(dt){
   swimEye=Math.max(minEye,Math.min(surface+.18,swimEye));
   if(swimEye<=minEye+.001&&swimVY<0)swimVY=0;
   if(swimEye>=surface+.179&&swimVY>0)swimVY=0;
-  player.position.set(nx,swimEye-.85,nz);
+  player.position.set(nx,swimEye-.55,nz);
  }else{
   player.position.x=nx;player.position.z=nz;
   player.position.y=wasSwimming?ground+.04:player.position.y+(ground+.04-player.position.y)*(1-Math.exp(-dt*18));
@@ -7990,8 +7990,8 @@ function stepPlayer(dt){
   const turn=delta*(1-Math.exp(-dt*10));
   walkHeading+=turn;if(cameraMode==='chase')orbitYaw-=turn;
  }
- player.rotation.y=walkHeading;
- if(wasSwimming!==swimMode)$('buoyancyState').textContent=swimMode?'Swimming · aim up/down to ascend/dive':'On foot · joystick movement';
+ player.rotation.y=walkHeading;player.rotation.x=swimMode?-1.18:0;
+ if(wasSwimming!==swimMode){$('buoyancyState').textContent=swimMode?'Swimming · aim up/down to ascend/dive':'On foot · joystick movement';syncSwimButton();}
 }
 
 function makeBoat(){
@@ -8333,11 +8333,27 @@ function resetCamera(){
  cameraTarget.y=(boat?.position.y??.5)+.8;
  cameraTarget.z=boat?.position.z??-13;
 }
+function syncSwimButton(){
+ const b=$('swimButton');b.hidden=walkMode&&!swimMode;
+ b.textContent=!walkMode?'Swim':cameraMode==='first'?'Third-person swim':'First-person swim';
+ b.setAttribute('aria-label',b.textContent);
+}
+function switchSwimView(){
+ if(cameraMode==='first'){
+  cameraMode='chase';orbitYaw=firstYaw-walkHeading;orbitPitch=Math.max(-1.15,Math.min(1.15,-firstPitch));
+  cameraTarget.x=player.position.x;cameraTarget.y=swimEye;cameraTarget.z=player.position.z;
+ }else{
+  firstYaw=orbitYaw+(cameraMode==='chase'?walkHeading:0);firstPitch=Math.max(-1.15,Math.min(1.15,-orbitPitch));cameraMode='first';
+ }
+ $('modeSwitch').textContent='Camera: '+(cameraMode==='first'?'First person':'Chase');
+ $('modeSwitch').setAttribute('aria-pressed',String(cameraMode==='chase'));syncSwimButton();
+}
 function setCameraMode(){
+ if(walkMode&&swimMode){switchSwimView();return;}
  cameraMode=cameraMode==='chase'?'orbit':cameraMode==='orbit'&&walkMode?'first':'chase';
  if(cameraMode==='first'){firstYaw=walkHeading;firstPitch=0;}
  $('modeSwitch').textContent='Camera: '+(cameraMode==='chase'?'Chase':cameraMode==='orbit'?'Orbit':'First person');
- $('modeSwitch').setAttribute('aria-pressed',String(cameraMode==='chase'));
+ $('modeSwitch').setAttribute('aria-pressed',String(cameraMode==='chase'));syncSwimButton();
 }
 function bindCameraGestures(surface){
  surface.addEventListener('contextmenu',e=>e.preventDefault());
@@ -8388,24 +8404,25 @@ function updateCamera(dt){
  }
  const actor=walkMode&&player?player:boat;
  const follow=1-Math.exp(-Math.max(dt,.001)*4);
- const desired={x:actor.position.x,y:actor.position.y+(walkMode?1.15:1.1),z:actor.position.z};
+ const desired={x:actor.position.x,y:walkMode&&swimMode?swimEye:actor.position.y+(walkMode?1.15:1.1),z:actor.position.z};
  cameraTarget.x+=(desired.x-cameraTarget.x)*follow;
  cameraTarget.y+=(desired.y-cameraTarget.y)*follow;
  cameraTarget.z+=(desired.z-cameraTarget.z)*follow;
  const angle=orbitYaw+(cameraMode==='chase'?(walkMode?walkHeading:boatHeading):0);
- const horizontal=orbitDistance*Math.cos(orbitPitch);
+ const distance=walkMode&&swimMode?Math.min(6,orbitDistance):orbitDistance;
+ const horizontal=distance*Math.cos(orbitPitch);
  const cx=cameraTarget.x+Math.sin(angle)*horizontal;
- const cy=cameraTarget.y+Math.sin(orbitPitch)*orbitDistance;
+ const cy=cameraTarget.y+Math.sin(orbitPitch)*distance;
  const cz=cameraTarget.z+Math.cos(angle)*horizontal;
  const camFollow=1-Math.exp(-Math.max(dt,.001)*6.5);
  // Terrain height functions use world coordinates, not translated mesh coordinates.
  const floorY=-seabedDepth(cx,cz);
- camera.position.lerp(new THREE.Vector3(cx,Math.max(cy,floorY+1.25),cz),camFollow);
+ camera.position.lerp(new THREE.Vector3(cx,Math.max(cy,floorY+(walkMode&&swimMode?.35:1.25)),cz),camFollow);
  camera.lookAt(cameraTarget.x,cameraTarget.y,cameraTarget.z);
 }
 $('modeSwitch').onclick=setCameraMode;
 $('leaveBoat').onclick=()=>setWalkMode(!walkMode);
-$('swimButton').onclick=()=>{if(!walkMode)setWalkMode(true,true);};
+$('swimButton').onclick=()=>{if(!walkMode)setWalkMode(true,true);else if(swimMode)switchSwimView();};
 // Movement is handled exclusively by the shared joystick and keyboard.
 $('resetCamera').onclick=resetCamera;
 $('pause').onclick=()=>{paused=!paused;$('pause').textContent=paused?'Resume':'Pause';};
@@ -9323,4 +9340,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.16 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.17 -->

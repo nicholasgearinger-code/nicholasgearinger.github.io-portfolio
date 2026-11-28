@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.69 Shared spectral light transport</title>
+<title>Rift Water Lab · WebGPU 28.15.0 Multiscale optical surface</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.69</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.15.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -293,7 +293,8 @@ let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,
 const liveOpticsTest=!new URLSearchParams(location.search).has('legacyOptics')&&!new URLSearchParams(location.search).has('captureColor')&&!new URLSearchParams(location.search).has('transmissionProbe');
 const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has('captureColor');
 let liveOpticsFault='';
-let sharedSurfaceSigma=null;
+let sharedSurfaceSigma=null,liveMicroControls=null;
+const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -333,6 +334,7 @@ function updateColorProbe(t){
   }
   if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
   if(sharedSurfaceSigma)sharedSurfaceSigma.value.set(...sharedTransportSigma());
+  if(liveMicroControls)liveMicroControls.value.set(t,waveHeight*windRipples,surfaceGlitter);
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
   const shadowAuto=renderer.shadowMap?.autoUpdate;
@@ -379,8 +381,27 @@ function updateColorProbe(t){
       refractionProbeMaterial=new THREE.MeshBasicNodeMaterial({side:THREE.DoubleSide});
       if(waterNearMaterial.positionNode)refractionProbeMaterial.positionNode=waterNearMaterial.positionNode;
       const screen=oceanTSL.screenUV;
-      const cosine=normalView.dot(positionView.negate().normalize()).abs().clamp(0,1);
-      const offset=normalView.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
+      // Resolve sub-grid gravity/capillary waves using the photon solver's spectrum.
+      // World-space phases and a distance/angle footprint keep ripples stationary and band-limited.
+      let opticalNormal=normalView;
+      let opticalWorldNormal=oceanTSL.normalWorld;
+      if(liveMicroEnabled&&oceanTSL.cameraViewMatrix&&oceanTSL.normalWorld){
+       const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
+       liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
+       const base=normalWorld.normalize(),view=cameraPosition.sub(positionWorld).normalize();
+       const footprint=positionView.length().mul(.0025).div(base.dot(view).abs().add(.28));
+       let sx=float(0),sz=float(0);
+       for(const w of opticalMicroRipples){
+        const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
+        const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
+        const slope=phase.cos().mul(w.amplitude).mul(liveMicroControls.y).mul(band);
+        sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
+       }
+       opticalWorldNormal=base.add(vec3(sx,0,sz)).normalize();
+       opticalNormal=cameraViewMatrix.mul(vec4(opticalWorldNormal,0)).xyz.normalize();
+      }
+      const cosine=opticalNormal.dot(positionView.negate().normalize()).abs().clamp(0,1);
+      const offset=opticalNormal.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
       const candidate=screen.add(offset).clamp(.003,.997);
       const displacedRaw=texture(colorProbeTarget.depthTexture,candidate).r;
       const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
@@ -392,10 +413,18 @@ function updateColorProbe(t){
       const refracted=texture(colorProbeTarget.texture,refractedUV).rgb.mul(trans).add(vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
       const fresnel=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
       // Approximate sky reflection until the shared reflection capture is connected.
-      const reflectedRay=positionView.normalize().reflect(normalView);
+      const reflectedRay=positionView.normalize().reflect(opticalNormal);
       const skyBlend=reflectedRay.y.abs().clamp(0,1);
       const reflectedSky=vec3(.53,.68,.77).mul(float(1).sub(skyBlend)).add(vec3(.18,.39,.60).mul(skyBlend));
-      const opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel));
+      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel));
+      if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
+       const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
+       const half=view.add(vec3(16,35,8).normalize()).normalize();
+       const alignment=opticalWorldNormal.dot(half).max(0);
+       // Bounded solar lobe; the fine normal field controls the moving glints.
+       const glint=alignment.pow(96).mul(.22).add(alignment.pow(28).mul(.045)).mul(liveMicroControls.z.clamp(0,2));
+       opticalColor=opticalColor.add(vec3(1,.95,.85).mul(glint));
+      }
       refractionProbeMaterial.colorNode=valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
       refractionProbeMaterial.depthTest=true;
@@ -10353,4 +10382,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.69 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.15.0 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.62 Composite water optics preview</title>
+<title>Rift Water Lab · WebGPU 28.14.63 Live optical surface experiment</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.62</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.63</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -290,7 +290,9 @@ let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
 // Stage 1: independent scene-color capture. No changes to the ocean material.
-const captureColorTest=new URLSearchParams(location.search).has('captureColor');
+const liveOpticsTest=new URLSearchParams(location.search).has('liveOptics');
+const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has('captureColor');
+let liveOpticsFault='';
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -309,8 +311,8 @@ function updateColorProbe(t){
    m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
    colorProbeQuad=new THREE.QuadMesh(m);
   }
-  if(t-colorProbeLast<.25)return;
-  const aspect=Math.max(.1,camera.aspect),captureSize=480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  if(t-colorProbeLast<(liveOpticsTest?.033:.25))return;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?320:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -338,7 +340,7 @@ function updateColorProbe(t){
    const pending=renderer.render(scene,camera);
    if(pending?.catch)pending.catch(colorProbeFail);
    colorProbeReady=true;colorProbeLast=t;colorProbeFrames++;
-   if(['path','spectral','refraction'].includes($('captureChannel').value)&&depthProbeQuad&&!pathProbeFault){
+   if((liveOpticsTest||['path','spectral','refraction'].includes($('captureChannel').value))&&depthProbeQuad&&!pathProbeFault){
     try{
      if(!pathProbeTarget){
       const {texture,vec3,uv,positionView,float}=oceanTSL;
@@ -390,6 +392,7 @@ function updateColorProbe(t){
       display.colorNode=texture(pathProbeTarget.texture,uv());display.depthTest=false;display.depthWrite=false;display.toneMapped=false;
       pathProbeQuad=new THREE.QuadMesh(display);
      }
+     if(liveOpticsTest)return;
      if(pathProbeTarget.width!==w||pathProbeTarget.height!==h)pathProbeTarget.setSize(w,h);
      const probeScene=new THREE.Scene();
      const proxy=new THREE.Mesh(nearWater.geometry,$('captureChannel').value==='refraction'?refractionProbeMaterial:$('captureChannel').value==='spectral'?spectralProbeMaterial:pathProbeMaterial);
@@ -419,7 +422,7 @@ function colorProbeFail(e){
  console.warn('Scene color probe',e);
 }
 function drawColorProbe(){
- if(!captureColorTest||!colorProbeReady||colorProbeFault||!colorProbeQuad||!$('capturePreview').checked)return;
+ if(liveOpticsTest||!captureColorTest||!colorProbeReady||colorProbeFault||!colorProbeQuad||!$('capturePreview').checked)return;
  const viewport=new THREE.Vector4(),scissor=new THREE.Vector4();
  const oldTest=renderer.getScissorTest(),oldClear=renderer.autoClear;
  renderer.getViewport(viewport);renderer.getScissor(scissor);
@@ -10205,7 +10208,19 @@ async function init3D(forceWebGL=false){
    syncLocalWaterOptics();
    updateHullScreen(clockTime);
    if(captureColorTest)updateColorProbe(clockTime);
-   const pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
+   let pending;
+   const live=liveOpticsTest&&!liveOpticsFault&&!colorProbeFault&&!pathProbeFault&&colorProbeReady&&refractionProbeMaterial&&underwaterBlend<.08&&nearWater?.material===waterNearMaterial;
+   if(live){
+    const original=nearWater.material;
+    try{
+     refractionProbeMaterial.positionNode=original.positionNode;
+     nearWater.material=refractionProbeMaterial;
+     pending=renderer.render(scene,camera);
+     if(pending?.catch)pending.catch(e=>{liveOpticsFault=String(e?.message||e);status('Live optics fallback: '+liveOpticsFault);});
+    }catch(e){liveOpticsFault=String(e?.message||e);status('Live optics fallback: '+liveOpticsFault);}
+    finally{nearWater.material=original;}
+    if(liveOpticsFault)pending=renderer.render(scene,camera);
+   }else pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
    if(captureColorTest)drawColorProbe();
    if(!window.__waterFirstFrame){
     if(oceanURLParams.has('transmissionProbe'))$('resolution').textContent='Transmission probe: '+(waterNearMaterial?.userData.transmissionProbe?'node active · T='+waterNearMaterial.transmission:'material fallback · probe unavailable');
@@ -10218,7 +10233,7 @@ async function init3D(forceWebGL=false){
    }
    // WebGPU pipeline compilation errors often arrive as rejected promises,
    // rather than synchronous exceptions. Handle either form.
-   if(useScreen&&pending?.catch)pending.catch(error=>{
+   if(!live&&useScreen&&pending?.catch)pending.catch(error=>{
     if(disableVolumeMarch(error))return;
     if(foamSkin?.material?.userData?.gpuFoamSkin){foamShaderFault=String(error?.message||error);foamSkin.visible=false;foamSkinSource=null;status('GPU foam fallback: '+foamShaderFault);return;}
     if(scatteringMode!=='screen')return;
@@ -10304,4 +10319,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.62 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.63 -->

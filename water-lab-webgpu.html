@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.14 Instant return to boat</title>
+<title>Rift Water Lab · WebGPU 28.14.15 Island-wide coastal wave transition</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.14</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.15</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1427,7 +1427,9 @@ function seabedDepth(x,z){
  const reach=Math.max(0,Math.min(1,(85-offshore)/58));
  const behind=Math.max(0,Math.min(1,(z-waterline+25)/20));
  const shelfMask=coastWidth*coastWidth*(3-2*coastWidth)*reach*reach*(3-2*reach)*behind;
- const depth=basin+(Math.min(basin,shelfDepth)-basin)*shelfMask;
+ const islandDistance=Math.max(0,islandShoreDistance(x,z));
+ const ring=Math.min(1,islandDistance/36),ringDepth=.12+8*ring*ring*(3-2*ring);
+ const depth=Math.min(basin+(Math.min(basin,shelfDepth)-basin)*shelfMask, ringDepth+(basin-ringDepth)*Math.max(0,Math.min(1,(islandDistance-24)/12))**2*(3-2*Math.max(0,Math.min(1,(islandDistance-24)/12))));
  const ripple=.025*Math.sin(x*.085+z*.041)*Math.cos(z*.072-x*.028);
  return Math.max(.12,depth+ripple);
 }
@@ -1437,35 +1439,34 @@ function beachSurfaceHeight(x,z){
 }
 // Coastal phase coordinate: stationary bathymetry bends and compresses
 // wave fronts without changing temporal frequency or introducing phase jumps.
+// Approximate signed distance to the actual curved island footprint.
+// Distances use the front beach, rear contour and variable-width sides.
+function islandShoreDistance(x,z){
+ const coast=islandCoastZ(x),along=Math.max(0,Math.min(1,(coast+.18-z)/82));
+ const front=z-coast-20.18,back=coast+.18-82-z;
+ const width=along===0?65:62*islandWidthFactor(along)+.45;
+ const side=Math.abs(x)-width;
+ const metric=Math.hypot(1,2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
+ const a=Math.max(front,back)/metric;
+ return Math.hypot(Math.max(0,a),Math.max(0,side))+Math.min(0,Math.max(a,side));
+}
 function coastalWavePhase(x,z,out){
- const coast=islandCoastZ(x)+20.18,d=z-coast;
- const u=Math.max(0,Math.min(1,d/42));
- const edge=Math.max(0,Math.min(1,(65-Math.abs(x))/9));
- const e=edge*edge*(3-2*edge);
- const f=1-u;
- const shift=d<42?-7.0*f*f*f+Math.min(0,d)*.5:0;
- const derivative=d<42?.5*f*f:0;
- const coastSlope=2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1);
- out.shift=shift*e;out.dz=derivative*e;
- const edgeDerivative=Math.abs(x)>56&&Math.abs(x)<65?-Math.sign(x)*6*edge*(1-edge)/9:0;
- out.dx=-coastSlope*derivative*e+shift*edgeDerivative;
- out.shoal=d>=0&&d<42?1+.06*Math.sin(Math.PI*u)**2*e:1;
- out.steep=1+.23*f*f*e;
+ const d=islandShoreDistance(x,z),u=Math.max(0,Math.min(1,d/65)),f=1-u;
+ out.distance=d;out.shiftX=out.shiftZ=out.jxx=out.jxz=out.jzz=0;
+ out.shoal=1;out.steep=1+.16*f*f;
+ if(d>=65)return out;
+ const gx=islandShoreDistance(x+.4,z)-islandShoreDistance(x-.4,z);
+ const gz=islandShoreDistance(x,z+.4)-islandShoreDistance(x,z-.4);
+ const inv=1/Math.max(.001,Math.hypot(gx,gz)),nx=gx*inv,nz=gz*inv;
+ const shift=-13*f*f*f+Math.min(0,d)*.6,derivative=.6*f*f;
+ out.shiftX=nx*shift;out.shiftZ=nz*shift;
+ out.jxx=derivative*nx*nx;out.jxz=derivative*nx*nz;out.jzz=derivative*nz*nz;
  return out;
 }
 const coastalPhaseScratch={};
 function shorelineWaveFactor(x,z){
- if(Math.abs(x)>66)return 1;
- const coast=islandCoastZ(x),offset=z-(coast+20.18);
- if(offset < -20.18 || offset > 85)return 1;
- const edge=Math.max(0,Math.min(1,(65-Math.abs(x))/9));
- const mask=edge*edge*(3-2*edge);
- const d=seabedDepth(x,z),t=Math.max(0,Math.min(1,(d-.16)/5.5));
- const smooth=t*t*(3-2*t);
- const distance=Math.max(0,Math.min(1,offset/44));
- const offshore=distance*distance*(3-2*distance);
- const gain=offset<0?.035*Math.exp(offset/2):.035+.965*(1-(1-smooth)*(1-offshore));
- return 1-mask*(1-gain);
+ const d=islandShoreDistance(x,z),u=Math.max(0,Math.min(1,d/65));
+ return d<0?.025*Math.exp(Math.max(-30,d)/2):.025+.975*u*u*(3-2*u);
 }
 // Test subjects reveal actual water transmission/attenuation. Parent to
 // seafloor so all local geometry follows the same translated floor tile.
@@ -2094,6 +2095,15 @@ fn spectral(xz:vec2f)->f32{
  return mix(mix(fft[y*64u+x],fft[y*64u+xx],f.x),mix(fft[yy*64u+x],fft[yy*64u+xx],f.x),f.y);
 }
 fn deposit(k:u32,v:f32){atomicAdd(&energy[k],u32(round(max(0.0,v)*65536.0)));}
+fn islandDistance(w:vec2f)->f32{
+ let x=w.x;let z=w.y;
+ let coast=-39.0+x*x/155.0+1.05*sin(x*0.105)+0.42*sin(x*0.235+1.1);
+ let along=clamp((coast+0.18-z)/82.0,0.0,1.0);
+ let width=select(62.0*(0.88+0.09*sin(along*4.8-0.35)+0.055*sin(along*10.5+1.0))+0.45,65.0,along==0.0);
+ let metric=length(vec2f(1.0,2.0*x/155.0+1.05*0.105*cos(x*0.105)+0.42*0.235*cos(x*0.235+1.1)));
+ let a=max(z-coast-20.18,coast+0.18-82.0-z)/metric;let b=abs(x)-width;
+ return length(max(vec2f(a,b),vec2f(0.0)))+min(0.0,max(a,b));
+}
 fn bedDepth(w:vec2f)->f32{
  let x=w.x;let z=w.y;
  let dist=length(vec2f(x*0.83,(z+11.0)*0.92));
@@ -2106,7 +2116,8 @@ fn bedDepth(w:vec2f)->f32{
  let td=offshore-3.4;
  let shelf=0.10+5.6*smoothstep(0.0,27.0,offshore)+0.12*exp(-td*td/3.5)-0.24*exp(-bd*bd/10.0);
  let mask=(1.0-smoothstep(56.0,65.0,abs(x)))*(1.0-smoothstep(27.0,85.0,offshore))*clamp((z-waterline+25.0)/20.0,0.0,1.0);
- return max(0.12,mix(basin,min(basin,shelf),mask)+0.025*sin(x*0.085+z*0.041)*cos(z*0.072-x*0.028));
+ let d=max(0.0,islandDistance(w));let ring=0.12+8.0*smoothstep(0.0,36.0,d);
+ return max(0.12,min(mix(basin,min(basin,shelf),mask),mix(ring,basin,smoothstep(24.0,36.0,d)))+0.025*sin(x*0.085+z*0.041)*cos(z*0.072-x*0.028));
 }
 // Reconstruct along the best supported local ridge, not across it.
 // Four unoriented axes include diagonal folds and retain junctions.
@@ -2140,38 +2151,21 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let t=clamp((dist-16.0)/95.0,0.0,1.0);
  let depth=bedDepth(world);
  // Match waveField's asymmetric crests, crossing swells and horizontal chop.
- let coast=-39.0+world.x*world.x/155.0+1.05*sin(world.x*0.105)+0.42*sin(world.x*0.235+1.1);
- let offset=world.y-(coast+20.18);
- var shore=1.0;
- if(abs(world.x)<=66.0&&offset>=-20.18&&offset<=85.0){
-  let sd=clamp((depth-0.16)/5.5,0.0,1.0);
-  let distance=clamp(offset/44.0,0.0,1.0);
-  let offshore=distance*distance*(3.0-2.0*distance);
-  let rim=clamp((65.0-abs(world.x))/9.0,0.0,1.0);
-  let mask=rim*rim*(3.0-2.0*rim);
-  let gain=select(0.035+0.965*(1.0-(1.0-sd*sd*(3.0-2.0*sd))*(1.0-offshore)),0.035*exp(min(0.0,offset)/2.0),offset<0.0);
-  shore=1.0-mask*(1.0-gain);
- }
- let u=clamp(offset/42.0,0.0,1.0);
- let edge=clamp((65.0-abs(world.x))/9.0,0.0,1.0);
- let e=edge*edge*(3.0-2.0*edge);
- let f=1.0-u;
- let active=offset>=0.0&&offset<42.0;
- let shift=select(0.0,-7.0*f*f*f+min(0.0,offset)*0.5,offset<42.0);
- let derivative=select(0.0,0.5*f*f,offset<42.0);
- let coastSlope=2.0*world.x/155.0+1.05*0.105*cos(world.x*0.105)+0.42*0.235*cos(world.x*0.235+1.1);
- let edgeDerivative=select(0.0,-sign(world.x)*6.0*edge*(1.0-edge)/9.0,abs(world.x)>56.0&&abs(world.x)<65.0);
- let phaseShift=shift*e;
- let phaseGradient=vec2f(-coastSlope*derivative*e+shift*edgeDerivative,derivative*e);
- let shoal=select(1.0,1.0+0.06*pow(sin(3.14159265*u),2.0)*e,active);
- let steep=1.0+0.23*f*f*e;
+ let offset=islandDistance(world);
+ let u=clamp(offset/65.0,0.0,1.0);let f=1.0-u;
+ let shore=select(0.025+0.975*u*u*(3.0-2.0*u),0.025*exp(max(-30.0,offset)/2.0),offset<0.0);
+ let grad=vec2f(islandDistance(world+vec2f(0.4,0.0))-islandDistance(world-vec2f(0.4,0.0)),islandDistance(world+vec2f(0.0,0.4))-islandDistance(world-vec2f(0.0,0.4)));
+ let normal2=grad/max(0.001,length(grad));
+ let phaseShift=normal2*(-13.0*f*f*f+min(0.0,offset)*0.6);
+ let derivative=0.6*f*f;
+ let shoal=1.0;let steep=1.0+0.16*f*f;
  var slope=vec2f(0.0);var elevation=0.0;var lateral=vec2f(0.0);
  var jxx=1.0;var jzz=1.0;var jxz=0.0;
  for(var k=0u;k<13u;k++){
   let q=16u+k*5u;let wave=vec2f(p[q],p[q+1u]);
   let base=k<9u;
-  let phase=dot(wave,world)+select(0.0,wave.y*phaseShift,base)-p[q+2u]*p[4]+p[q+3u];
-  let effectiveWave=wave+select(vec2f(0.0),wave.y*phaseGradient,base);
+  let phase=dot(wave,world)+select(0.0,dot(wave,phaseShift),base)-p[q+2u]*p[4]+p[q+3u];
+  let effectiveWave=wave+select(vec2f(0.0),normal2*dot(wave,normal2)*derivative,base);
   let sn=sin(phase);let cs=cos(phase);
   let dir=normalize(wave);
   let harmonic=select(0.0,p[13]*0.095*steep,base);
@@ -2191,8 +2185,8 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   let grad=vec2f(spectral(world+vec2f(h,0.0))-spectral(world-vec2f(h,0.0)),spectral(world+vec2f(0.0,h))-spectral(world-vec2f(0.0,h)))*p[7]*shore/(2.0*h);
   slope+=grad;lateral-=p[14]*grad*0.35;
  }
- if(offset>-20.0&&offset<42.0&&abs(world.x)<65.0){
-  let blend=e*(1.0-smoothstep(8.0,42.0,offset));
+ if(offset<65.0){
+  let blend=1.0-smoothstep(8.0,65.0,offset);
   let cap=max(0.018,0.36*depth);
   let ratio=abs(elevation)/cap;
   let r2=ratio*ratio;
@@ -3808,8 +3802,8 @@ function waveField(x,z,t,out=waveState){
  const shoreAttenuation=shorelineWaveFactor(x,z);
  const advanced=breakingMode==='advanced',curlEnabled=advanced&&breakingIntensity>.01;
  for(const wave of waveComponents){
-  const phase=wave.kx*x+wave.kz*(z+coastal.shift)-wave.omega*t+wave.phase;
-  const kx=wave.kx+wave.kz*coastal.dx,kz=wave.kz*(1+coastal.dz);
+  const phase=wave.kx*(x+coastal.shiftX)+wave.kz*(z+coastal.shiftZ)-wave.omega*t+wave.phase;
+  const kx=wave.kx*(1+coastal.jxx)+wave.kz*coastal.jxz,kz=wave.kz*(1+coastal.jzz)+wave.kx*coastal.jxz;
   const amplitude=waveHeight*wave.amplitude*analyticWeight*shoreAttenuation*coastal.shoal;
   const sinPhase=Math.sin(phase),cosPhase=Math.cos(phase);
   // A second harmonic narrows crests and broadens troughs; its exact
@@ -3888,11 +3882,10 @@ function waveField(x,z,t,out=waveState){
  if(!owBuilding&&owReady&&breakingMode==='advanced'){const o=sampleObjectWave(x,z,owSample);elevation+=o.height;slopeX+=o.sx;slopeZ+=o.sz;steepness+=Math.abs(o.sx)+Math.abs(o.sz);const r=runupSurface(x,z,runupSample);elevation+=r.height;slopeX+=r.sx;slopeZ+=r.sz;}
  // Depth-limited breaking: bound the combined swell, wake and local
  // fluid response, not just the incoming analytical wave amplitudes.
- const shoreOffset=z-islandCoastZ(x)-20.18;
- if(Math.abs(x)<65&&shoreOffset>-20&&shoreOffset<42){
-  const rim=Math.max(0,Math.min(1,(65-Math.abs(x))/9));
-  const transition=Math.max(0,Math.min(1,(shoreOffset-8)/34));
-  const blend=rim*rim*(3-2*rim)*(1-transition*transition*(3-2*transition));
+ const shoreOffset=coastal.distance;
+ if(shoreOffset<65){
+  const transition=Math.max(0,Math.min(1,(shoreOffset-8)/57));
+  const blend=1-transition*transition*(3-2*transition);
   const cap=Math.max(.018,.36*seabedDepth(x,z));
   const ratio=Math.abs(elevation)/cap;
   const limited=elevation/(1+Math.pow(ratio,4))**.25;
@@ -9308,4 +9301,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.14 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.15 -->

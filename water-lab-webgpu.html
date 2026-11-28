@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.17.2 Natural microfacet reflections</title>
+<title>Rift Water Lab · WebGPU 28.17.3 Scale-aware anisotropic water optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -299,6 +299,7 @@ const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSk
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
 const naturalSurfaceOptics=!new URLSearchParams(location.search).has('patternedSurface');
+const scaleAwareOptics=!new URLSearchParams(location.search).has('oldMicrofacet');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -389,6 +390,7 @@ function updateColorProbe(t){
       // World-space phases and a distance/angle footprint keep ripples stationary and band-limited.
       let opticalNormal=normalView;
       let opticalWorldNormal=oceanTSL.normalWorld;
+      let unresolvedSlope=float(0);
       if(liveMicroEnabled&&oceanTSL.cameraViewMatrix&&oceanTSL.normalWorld){
        const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
        liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
@@ -399,6 +401,7 @@ function updateColorProbe(t){
         const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
         const slope=phase.cos().mul(w.amplitude*(naturalSurfaceOptics?1:depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
+        unresolvedSlope=unresolvedSlope.add(float(1).sub(band.mul(band)).mul(.5*(w.amplitude*Math.hypot(w.kx,w.kz))**2).mul(liveMicroControls.y.pow(2)));
         sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
        }
        opticalWorldNormal=base.add(vec3(sx,0,sz)).normalize();
@@ -475,11 +478,23 @@ function updateColorProbe(t){
         const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
         const rough=float(.095).add(soft(12,85,positionView.length()).mul(.08));
         const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
-        const D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
+        let D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
+        if(scaleAwareOptics){
+         // Preserve subpixel wave energy as roughness, with a wind-aligned
+         // anisotropic distribution instead of a second visible ripple pattern.
+         const wind=vec3(.82,0,.57).normalize();
+         const T=wind.sub(N.mul(wind.dot(N))).normalize();
+         const B=N.cross(T).normalize();
+         const alpha=rough.mul(rough).add(unresolvedSlope).sqrt().clamp(.065,.26);
+         const ax=alpha.mul(1.28),ay=alpha.mul(.78);
+         const q=half.dot(T).div(ax).pow(2).add(half.dot(B).div(ay).pow(2)).add(nh.mul(nh));
+         D=float(1).div(ax.mul(ay).mul(Math.PI).mul(q.mul(q)).max(.00001));
+        }
         const k=rough.add(1).pow(2).mul(.125);
         const G=nv.div(nv.mul(float(1).sub(k)).add(k)).mul(nl.div(nl.mul(float(1).sub(k)).add(k)));
         const F=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(view.dot(half).clamp(0,1)).pow(5)));
-        solar=D.mul(G).mul(F).div(nv.mul(4).max(.04)).min(.65).mul(liveMicroControls.z.clamp(0,2));
+        const energy=D.mul(G).mul(F).div(nv.mul(4).max(.04)).mul(liveMicroControls.z.clamp(0,2));
+        solar=scaleAwareOptics?energy.div(energy.mul(1.2).add(1)):energy.min(.65);
        }
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar));
       }
@@ -10441,4 +10456,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.17.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.17.3 -->

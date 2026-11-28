@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.40 Restore validated water optics</title>
+<title>Rift Water Lab · WebGPU 28.14.41 Refined two-sided water optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.40</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.41</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -402,9 +402,9 @@ function createOceanMaterial(options){
   const n=normalWorld.normalize();
   const viewDistance=cameraPosition.sub(positionWorld).length();
   const detailFade=float(1).sub(oceanTSL.smoothstep(12,65,viewDistance));
-  const ripple=oceanGlintControls.z.clamp(0,2).mul(float(.17).sub(sculpted.mul(.06))).mul(detailFade);
+  const ripple=oceanGlintControls.z.clamp(0,2).mul(float(.21).sub(sculpted.mul(.045))).mul(detailFade);
   // Wind-aligned capillary slopes with a longer cross-swell modulation.
-  const gust=x.mul(.19).add(z.mul(.11)).sub(time.mul(.42)).sin().mul(.18).add(.82);
+  const gust=x.mul(.19).add(z.mul(.11)).sub(time.mul(.42)).sin().mul(.16).add(z.mul(.083).sub(x.mul(.137)).add(time.mul(.31)).sin().mul(.09)).add(.79);
   const windSlope=microX;
   const crossSlope=microZ;
   const microNormal=n.add(vec3(windSlope.mul(ripple).mul(gust),0,crossSlope.mul(ripple).mul(gust))).normalize();
@@ -419,7 +419,7 @@ function createOceanMaterial(options){
   const slope=float(1).sub(n.y.abs().clamp(0,1));
   const microVariance=microX.mul(microX).add(microZ.mul(microZ)).clamp(0,1);
   const wind=oceanRoughnessControls.x.clamp(0,2);
-  const physicalRoughness=float(.047).add(wind.mul(.025)).add(slope.mul(.085))
+  const physicalRoughness=float(.052).add(wind.mul(.023)).add(slope.mul(.072))
    .add(microVariance.mul(detailFade).mul(wind).mul(.018))
    .add(float(1).sub(detailFade).mul(.055))
    .add(oceanRoughnessControls.y.mul(.022)).clamp(.045,.24);
@@ -437,8 +437,8 @@ function createOceanMaterial(options){
   const crest=oceanTSL.smoothstep(.20,1.45,positionWorld.y);
   const backlight=v.dot(sun.negate()).max(0).pow(2.5);
   const wall=oceanTSL.smoothstep(.035,.42,slope);
-  const thinPath=float(.28).add(float(1).sub(crest).mul(1.8)).div(n.dot(sun).abs().max(.22)).min(6);
-  const crestTransmission=vec3(.85,.21,.095).mul(thinPath).negate().exp();
+  const thinPath=float(.19).add(float(1).sub(crest).mul(1.65)).div(n.dot(sun).abs().max(.22)).min(6);
+  const crestTransmission=vec3(.92,.24,.105).mul(thinPath).negate().exp();
   const thin=crest.mul(backlight).mul(wall).mul(float(1).sub(airFresnel)).mul(oceanGlintControls.w.clamp(0,2)).mul(.22).mul(above);
   // Spectral extinction along the actual eye-to-interface ray, rather than camera depth alone.
   underwaterPathOptics=uniform(new THREE.Vector4(.19,.070,.040,.022));
@@ -485,7 +485,7 @@ function createOceanMaterial(options){
     const warp=xx.sub(zz).mul(2.6).add(xz.mul(3.1));
     const capillary=fineA.add(warp).sin().mul(.65).add(fineB.sub(warp).sin().mul(.35));
     const fineFade=float(1).sub(oceanTSL.smoothstep(8,32,viewDistance));
-    const fineDet=determinant.add(capillary.mul(.48).mul(fineFade));
+    const fineDet=determinant.add(capillary.mul(.35).mul(fineFade));
     // Tighten the broad underside lens so it reads as refracted detail, not cloudy patches.
     const cells=float(1).sub(fineDet.abs().div(.66).clamp(0,1)).pow(1.9);
     const pools=float(1).sub(determinant.abs().div(1.02).clamp(0,1)).pow(1.35);
@@ -529,7 +529,7 @@ function createOceanMaterial(options){
       hxx.addAssign(curve.mul(kx*kx));hzz.addAssign(curve.mul(kz*kz));hxz.addAssign(curve.mul(kx*kz));
      }
      // Recompute Fresnel and Snell transmission using the perturbed interface.
-     const localNormal=n.add(microNormal.sub(n).mul(.48)).add(vec3(dx.negate(),0,dz.negate()).mul(.34)).normalize();
+     const localNormal=n.add(microNormal.sub(n).mul(.72)).add(vec3(dx.negate(),0,dz.negate()).mul(.28)).normalize();
      const inwardFine=localNormal.dot(v).greaterThan(0).select(localNormal,localNormal.negate());
      const cosI=inwardFine.dot(v).clamp(0,1);
      const disc=float(1).sub(float(1).sub(cosI.mul(cosI)).mul(1.333*1.333));
@@ -537,7 +537,7 @@ function createOceanMaterial(options){
      const rsFine=cosI.mul(1.333).sub(cosT).div(cosI.mul(1.333).add(cosT).max(.0001));
      const rpFine=cosI.sub(cosT.mul(1.333)).div(cosI.add(cosT.mul(1.333)).max(.0001));
      const fresnelFine=rsFine.mul(rsFine).add(rpFine.mul(rpFine)).mul(.5).clamp(0,1);
-     const transmissionFine=float(1).sub(fresnelFine).mul(oceanTSL.smoothstep(0,.055,disc));
+     const transmissionFine=float(1).sub(fresnelFine).mul(oceanTSL.smoothstep(0,.085,disc));
      const skyRay=v.negate().mul(1.333).add(inwardFine.mul(cosI.mul(1.333).sub(cosT))).normalize();
      const sky=skyRay.y.max(0).pow(.48).mul(.62).add(skyRay.dot(sun).max(0).pow(14).mul(.38)).mul(transmissionFine);
      // Finite-width wave focusing: no cell boundaries or isolated sparkles.
@@ -561,12 +561,12 @@ function createOceanMaterial(options){
       const towardFloor=reflectedRay.y.negate().max(0);
       const floorPath=depth.div(towardFloor.max(.16)).min(80);
       const floorRadiance=vec3(.22,.36,.37).mul(underwaterPathOptics.xyz.mul(floorPath).negate().exp()).mul(towardFloor.pow(.45));
-      const reflectedEnvironment=vec3(.008,.035,.068).add(floorRadiance.mul(.65));
+      const reflectedEnvironment=vec3(.009,.033,.061).add(floorRadiance.mul(.82));
       // Broad sky luminance and soft circumsolar scattering are sampled
       // through Snell's window. No periodic brightness term.
       const skyY=skyRay.y.max(0);
       const sunDot=skyRay.dot(sun).max(0);
-      const daylight=vec3(.32,.57,.83).mul(skyY.pow(.85).mul(.88).add(.12));
+      const daylight=vec3(.39,.64,.88).mul(skyY.pow(.62).mul(.83).add(.17));
       const circumsolar=vec3(.98,.96,.86).mul(sunDot.pow(48).mul(.75).add(sunDot.pow(14).mul(.48)).add(sunDot.pow(5).mul(.12)));
       const refractedEnvironment=daylight.add(circumsolar).mul(transmissionFine);
       // Surface radiance is directional only. Curvature focusing belongs
@@ -9970,4 +9970,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.40 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.41 -->

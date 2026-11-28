@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.19 Coastal plunging crests and advected whitewater</title>
+<title>Rift Water Lab · WebGPU 28.14.20 Coastal liquid sheet reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.19</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.20</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6401,6 +6401,110 @@ function updateCoastalBreakers(a,t){
  const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1),inv=1/Math.hypot(1,slope);
  plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:1.35,height:Math.max(.11,Math.min(.52,best.h*.85,Math.max(.12,best.eta)*1.2)),width:3.8,shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
 }
+// Compact 3D coastal reconstruction: a two-sided parametric liquid
+// sheet can fold back over itself, unlike the shallow-water heightfield.
+// Foam volume is a bounded set of advected ellipsoidal density parcels.
+const SHORE_LIP_U=20,SHORE_LIP_V=16,SHORE_LIP_MAX=4,SHORE_AIR_MAX=280;
+let coastalLipMeshes=[],coastalAirMesh=null,coastalAirObject=null,coastalAirColor=null;
+const coastalAir=[],coastalReconSample={};let coastalAirSeed=0;
+function makeCoastalLip(){
+ const U=SHORE_LIP_U,V=SHORE_LIP_V,n=(U+1)*(V+1),g=new THREE.BufferGeometry(),indices=[];
+ g.setAttribute('position',new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage));
+ g.setAttribute('color',new THREE.BufferAttribute(new Float32Array(n*4),4).setUsage(THREE.DynamicDrawUsage));
+ for(let j=0;j<V;j++)for(let i=0;i<U;i++){const a=j*(U+1)+i,b=a+1,c=a+U+1;indices.push(a,b,c,b,c+1,c);}
+ g.setIndex(indices);
+ const m=new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide}));
+ m.frustumCulled=false;m.visible=false;m.renderOrder=3;scene.add(m);return m;
+}
+function seedCoastalAir(p,x,y,z,energy){
+ if(coastalAir.length>=SHORE_AIR_MAX)return;
+ const seed=++coastalAirSeed,r=bubbleHash(seed+31);
+ coastalAir.push({x,y,z,vx:p.fx*(p.speed*.55+r*.35),vy:.12+r*.55,vz:p.fz*(p.speed*.55+r*.35),mass:Math.max(.05,energy),radius:.035+.095*r,age:0,life:1.2+2*r,seed});
+}
+function updateCoastalReconstruction(dt,t){
+ if(!shoreHydro||!scene)return;
+ dt=Math.min(.05,Math.max(0,dt));
+ const enabled=breakingMode==='advanced'&&breakingIntensity>.05;
+ if(!enabled){coastalAir.length=0;for(const m of coastalLipMeshes)m.visible=false;if(coastalAirMesh)coastalAirMesh.visible=false;return;}
+ const active=plungePool.filter(p=>p.coastal).slice(0,SHORE_LIP_MAX);
+ while(coastalLipMeshes.length<active.length)coastalLipMeshes.push(makeCoastalLip());
+ for(let n=0;n<coastalLipMeshes.length;n++){
+  const mesh=coastalLipMeshes[n],p=active[n];mesh.visible=!!p&&!p.hit;
+  if(!mesh.visible)continue;
+  const g=mesh.geometry,pos=g.attributes.position,col=g.attributes.color;
+  const a=p.age/p.life,H=p.height,develop=Math.min(1,a/.35),curl=Math.max(0,Math.min(1,(a-.18)/.42));
+  const flight=Math.max(0,p.age-.32*p.life),gravityDrop=4.905*flight*flight;
+  const root=sampleShoreBore(p.x,p.z,coastalReconSample).height;
+  for(let j=0;j<=SHORE_LIP_V;j++){
+   const side=j/SHORE_LIP_V*2-1,span=Math.max(0,1-side*side),h=H*Math.pow(span,.65)*develop;
+   const uneven=.06*Math.sin(side*8+p.shapePhase)*span;
+   for(let i=0;i<=SHORE_LIP_U;i++){
+    const u=i/SHORE_LIP_U,theta=u*(1.05+curl*2.65);
+    // Sweep the rising face into a descending lip with a real overhang.
+    const forward=h*(.90*Math.sin(theta)+u*curl*.85)+uneven;
+    const vertical=h*(.55+.80*(1-Math.cos(theta)))-gravityDrop*u*u*span;
+    const across=side*p.width*.5;
+    const x=p.x+p.fx*forward+p.fz*across,z=p.z+p.fz*forward-p.fx*across;
+    const terrain=islandContainsWorldPoint(x,z)?beachGround(x,z):-seabedDepth(x,z);
+    const y=Math.max(terrain+.006,root+vertical);
+    const k=j*(SHORE_LIP_U+1)+i;
+    pos.setXYZ(k,x,y,z);
+    const tip=Math.pow(u,4)*curl,alpha=span*Math.min(1,develop*1.5)*(.48+.40*tip);
+    col.setXYZW(k,.10+.72*tip,.43+.48*tip,.49+.47*tip,alpha);
+   }
+  }
+  pos.needsUpdate=true;col.needsUpdate=true;
+  if(foamStrength>.01&&curl>.25&&coastalAir.length<SHORE_AIR_MAX){
+   const side=(bubbleHash(++coastalAirSeed)-.5)*p.width*.7;
+   const x=p.x+p.fx*H+p.fz*side,z=p.z+p.fz*H-p.fx*side;
+   seedCoastalAir(p,x,root+H*.95,z,Math.min(1,foamStrength*curl));
+  }
+ }
+ // Populate from the wet/dry solver as well as from the airborne lip.
+ // This keeps foam attached to actual swash instead of a painted border.
+ if(foamStrength>.01){
+  const actor=walkMode&&player?player:boat;
+  if(actor)for(let i=0;i<18;i++){
+   const seed=++coastalAirSeed,c=Math.floor(bubbleHash(seed+17)*SHORE_COLUMNS),j=Math.floor(bubbleHash(seed+19)*SHORE_CELLS),k=c*SHORE_CELLS+j;
+   if(shoreHydro.breaker[k]<.16||shoreHydro.h[k]<.012||shoreHydro.solid[k])continue;
+   const x=-65+130*c/(SHORE_COLUMNS-1)+(bubbleHash(seed+23)-.5)*.7,z=islandCoastZ(x)+SHORE_INNER+(j+.5)*SHORE_DZ;
+   if(Math.hypot(x-actor.position.x,z-actor.position.z)>26)continue;
+   const b=sampleShoreBore(x,z,coastalReconSample);
+   seedCoastalAir({fx:0,fz:0,speed:0},x,b.height+.015,z,b.foam*Math.min(1,foamStrength));
+  }
+ }
+ if(!coastalAirMesh&&coastalAir.length){
+  coastalAirMesh=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,1),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.86,metalness:0}),SHORE_AIR_MAX);
+  coastalAirMesh.frustumCulled=false;coastalAirMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);scene.add(coastalAirMesh);
+  coastalAirObject=new THREE.Object3D();coastalAirColor=new THREE.Color();
+ }
+ if(!coastalAirMesh)return;
+ let count=0;
+ for(let i=coastalAir.length-1;i>=0;i--){
+  const p=coastalAir[i];p.age+=dt;
+  const b=sampleShoreBore(p.x,p.z,coastalReconSample);
+  const ground=islandContainsWorldPoint(p.x,p.z)?beachGround(p.x,p.z):-seabedDepth(p.x,p.z);
+  if(p.age>=p.life||b.weight<.02||b.depth<.003){coastalAir.splice(i,1);continue;}
+  const surface=Math.max(ground+.004,b.height),blend=1-Math.exp(-dt*6);
+  p.vx+=(b.vx-p.vx)*blend;p.vz+=(b.vz-p.vz)*blend;
+  p.vy-=9.81*dt;p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=p.vy*dt;
+  const landing=sampleShoreBore(p.x,p.z,coastalReconSample);
+  const nextGround=islandContainsWorldPoint(p.x,p.z)?beachGround(p.x,p.z):-seabedDepth(p.x,p.z);
+  if(landing.depth<.003){coastalAir.splice(i,1);continue;}
+  const nextSurface=Math.max(nextGround+.004,landing.height);
+  if(p.y<nextSurface){p.y=nextSurface+.004;p.vy=0;}
+  const life=Math.max(0,1-p.age/p.life),r=p.radius*Math.sqrt(life*p.mass),film=Math.min(1,landing.depth/.16);
+  if(r<.009)continue;
+  const thickness=Math.max(.003,r*(.10+.85*film));
+  coastalAirObject.position.set(p.x,Math.max(nextGround+thickness*.55,p.y),p.z);
+  coastalAirObject.scale.set(r*(1.2+.4*(1-film)),thickness,r*(.85+.5*(1-film)));
+  coastalAirObject.rotation.y=Math.atan2(p.vx,p.vz);coastalAirObject.updateMatrix();
+  coastalAirMesh.setMatrixAt(count,coastalAirObject.matrix);
+  const shade=.73+.25*life;coastalAirColor.setRGB(shade,Math.min(1,shade+.05),Math.min(1,shade+.07));coastalAirMesh.setColorAt(count++,coastalAirColor);
+ }
+ coastalAirMesh.count=count;coastalAirMesh.visible=count>0;coastalAirMesh.instanceMatrix.needsUpdate=true;
+ if(coastalAirMesh.instanceColor)coastalAirMesh.instanceColor.needsUpdate=true;
+}
 function updatePlunges(dt,t){
  if(!boat||breakingMode!=='advanced'||breakingIntensity<.05){clearPlunges();return;}
  const budget=simTier===2?1:simTier===1?2:3;
@@ -9251,6 +9355,7 @@ async function init3D(forceWebGL=false){
    trackWake(dt);
    advanceBreakingFoam(dt,time);
    updatePlunges(dt,time);
+   updateCoastalReconstruction(dt,time);
    updateAP(dt,time);
    updateHullAP(dt,time);
    try{updateDeckFlood(dt,time);}catch(error){clearDeckFlood();console.warn('Deck flood fallback',error);}
@@ -9435,4 +9540,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.19 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.20 -->

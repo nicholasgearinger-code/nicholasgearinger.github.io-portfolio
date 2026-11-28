@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.31 Native WebGPU coastal fluid compute</title>
+<title>Rift Water Lab · WebGPU 28.14.32 GPU offshore displacement refinement</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.31</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.32</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3775,10 +3775,11 @@ function createSeabed(){
 }
 
 
+const oceanURLParams=new URLSearchParams(location.search);
 let offshoreGPU=null,offshoreGPUFault='';
 function setupOffshoreGPU(mat,geo){
  offshoreGPU=null;
- if(!oceanTSL||!mat.isNodeMaterial||offshoreGPUFault||!new URLSearchParams(location.search).has('gpuOceanTest')||new URLSearchParams(location.search).has('cpuOcean'))return;
+ if(!oceanTSL||!mat.isNodeMaterial||offshoreGPUFault||!oceanURLParams.has('gpuOceanTest')||oceanURLParams.has('cpuOcean'))return;
  try{
   const {Fn,If,float,vec2,vec3,vec4,uniform,attribute,positionGeometry,normalLocal,texture}=oceanTSL;
   const count=geo.attributes.position.count,mask=new Float32Array(count);
@@ -3790,12 +3791,14 @@ function setupOffshoreGPU(mat,geo){
   geo.setAttribute('offshoreMask',new THREE.BufferAttribute(mask,1));
   const fftTex=new THREE.DataTexture(new Uint8Array(64*64*4),64,64,THREE.RGBAFormat);
   fftTex.wrapS=fftTex.wrapT=THREE.RepeatWrapping;fftTex.minFilter=fftTex.magFilter=THREE.LinearFilter;fftTex.generateMipmaps=false;fftTex.needsUpdate=true;
-  const origin=uniform(new THREE.Vector2()),controls=uniform(new THREE.Vector4()),extra=uniform(new THREE.Vector4());
+  geo.setAttribute('offshoreBase',new THREE.BufferAttribute(nearBase.slice(),3));
+  const origin=uniform(new THREE.Vector2()),controls=uniform(new THREE.Vector4()),extra=uniform(new THREE.Vector4()),rippleControl=uniform(0);
   const fftSample=(x,z)=>{const v=texture(fftTex,vec2(x,z).div(96).add(1/128)).level(0);return v.r.mul(255*256).add(v.g.mul(255)).div(65535).mul(24).sub(12);};
   mat.positionNode=Fn(()=>{
    const pos=positionGeometry.toVar();
    If(attribute('offshoreMask','float').greaterThan(.5),()=>{
-    const x=pos.x.add(origin.x),z=pos.z.add(origin.y);
+    const rest=attribute('offshoreBase','vec3');
+    const x=rest.x.add(origin.x),z=rest.z.add(origin.y);
     const h=float(0).toVar(),dx=float(0).toVar(),dz=float(0).toVar(),sx=float(0).toVar(),sz=float(0).toVar();
     const harmonic=controls.z.mul(.095);
     for(const w of waveComponents){
@@ -3809,23 +3812,24 @@ function setupOffshoreGPU(mat,geo){
      const lip=shoulder.mul(shoulder).mul(extra.z).mul(a.abs().mul(.12).min(.20)).mul(cs.max(0));
      const lateral=chop.mul(cs).add(lip);dx.addAssign(lateral.mul(w.dirX));dz.addAssign(lateral.mul(w.dirZ));
     }
+    for(const w of opticalRipples){const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(controls.x.mul(w.omega)).add(w.phase);const a=controls.y.mul(w.amplitude).mul(rippleControl);h.addAssign(a.mul(phase.sin()));sx.addAssign(a.mul(w.kx).mul(phase.cos()));sz.addAssign(a.mul(w.kz).mul(phase.cos()));}
     const fx=fftSample(x.add(.72),z).sub(fftSample(x.sub(.72),z)).div(1.44).mul(extra.w);
     const fz=fftSample(x,z.add(.72)).sub(fftSample(x,z.sub(.72))).div(1.44).mul(extra.w);
     h.addAssign(fftSample(x,z).mul(extra.w));
     If(controls.w.greaterThan(.005),()=>{sx.addAssign(fx);sz.addAssign(fz);dx.subAssign(fx.mul(controls.w).mul(.35));dz.subAssign(fz.mul(controls.w).mul(.35));});
-    pos.assign(vec3(pos.x.add(dx),h,pos.z.add(dz)));
+    pos.assign(vec3(rest.x.add(dx),h,rest.z.add(dz)));
     normalLocal.assign(vec3(sx.negate(),1,sz.negate()).normalize());
    });
    return pos;
   })();
-  offshoreGPU={origin,controls,extra,fftTex,mask,cutoff,firstGPU:mask.indexOf(1),lastFFT:-1,lastFFTObject:null,lastTint:-100};
+  offshoreGPU={origin,controls,extra,rippleControl,fftTex,mask,cutoff,firstGPU:mask.indexOf(1),lastFFT:-1,lastFFTObject:null,lastTint:-100};
   mat.needsUpdate=true;
  }catch(e){offshoreGPUFault=String(e?.message||e);mat.positionNode=null;offshoreGPU=null;console.warn('Offshore GPU fallback',e);}
 }
 function updateOffshoreGPU(t,cx,cz){
  const g=offshoreGPU;if(!g)return;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
- g.origin.value.set(cx,cz);g.controls.value.set(t,waveHeight,crestAsymmetry,waveChop);
+ g.origin.value.set(cx,cz);g.controls.value.set(t,waveHeight,crestAsymmetry,waveChop);g.rippleControl.value=windRipples;
  g.extra.value.set(1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0),crossingSwell,breakingMode==='advanced'&&breakingIntensity>.01?breakingIntensity:0,hasFFT?fftEnergy*waveHeight*fftMix:0);
  if(hasFFT&&(g.lastFFT!==gpuFFT.frameCount||g.lastFFTObject!==gpuFFT)){
   if(g.lastFFTObject!==gpuFFT){g.directTried=false;g.directAttached=false;g.directTexture=null;}
@@ -8258,7 +8262,7 @@ function animateWaves(t){
  }
  const bx=boat.position.x,bz=boat.position.z;
  const cx=bx,cz=bz;
- const gpuRequested=new URLSearchParams(location.search).has('gpuOceanTest')&&!new URLSearchParams(location.search).has('cpuOcean');
+ const gpuRequested=oceanURLParams.has('gpuOceanTest')&&!oceanURLParams.has('cpuOcean');
  const shoreDistance=islandShoreDistance(bx,bz);
  if(gpuRequested&&offshoreGPU&&shoreDistance<85){gpuFFT?.detachRenderTexture?.(offshoreGPU.directTexture);offshoreGPU.fftTex.dispose();offshoreGPU=null;waterNearMaterial.positionNode=null;waterNearMaterial.needsUpdate=true;}
  else if(gpuRequested&&!offshoreGPU&&!offshoreGPUFault&&shoreDistance>120&&nearGeometry.userData.gpuRetry!==true){nearGeometry.userData.gpuRetry=true;setupOffshoreGPU(waterNearMaterial,nearGeometry);}
@@ -8286,6 +8290,7 @@ function animateWaves(t){
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
  const hasCoastalPlunge=plungePool.some(p=>p.coastal);
+ const localWakeSlope=!!wakeSolver;
  let rippleSum=0,rippleMax=0;crestVertices=0;hullClipCount=0;if(!hullClipQ){hullClipQ=new THREE.Quaternion();hullClipP=new THREE.Vector3();}hullClipQ.copy(boat.quaternion).invert();
  for(let i=0;i<arr.length;i+=3){
   const px=nearBase[i],pz=nearBase[i+2];
@@ -8337,7 +8342,7 @@ function animateWaves(t){
   // particle sprites or V-shaped lines.
   let wakeSlopeX=0,wakeSlopeZ=0;
   // The finite-difference stencil cannot intersect the wake outside this bound.
-  if(wakeSolver&&Math.max(Math.abs(wx-cx),Math.abs(wz-cz))<17.33){
+  if(localWakeSlope&&Math.max(Math.abs(wx-cx),Math.abs(wz-cz))<17.33){
    const dx=.33;
    wakeSlopeX=(oceanWakeOffset(wx+dx,wz)-oceanWakeOffset(wx-dx,wz))/(2*dx);
    wakeSlopeZ=(oceanWakeOffset(wx,wz+dx)-oceanWakeOffset(wx,wz-dx))/(2*dx);
@@ -9900,4 +9905,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.31 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.32 -->

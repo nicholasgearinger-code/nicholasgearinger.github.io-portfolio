@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.66 Stable optical render budget</title>
+<title>Rift Water Lab · WebGPU 28.14.67 Frame-locked refraction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.66</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.67</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -311,8 +311,10 @@ function updateColorProbe(t){
    m.depthTest=false;m.depthWrite=false;m.toneMapped=false;
    colorProbeQuad=new THREE.QuadMesh(m);
   }
-  // Bound the additional scene pass on mobile; keep the last completed capture between updates.
-  if(t-colorProbeLast<(liveOpticsTest?.05:.25))return;
+  // Screen-space samples must belong to this exact camera frame.
+  if(!liveOpticsTest&&t-colorProbeLast<.25)return;
+  if(liveOpticsTest)colorProbeReady=false;
+  camera.updateMatrixWorld(true);
   const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?320:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
@@ -375,11 +377,11 @@ function updateColorProbe(t){
       if(waterNearMaterial.positionNode)refractionProbeMaterial.positionNode=waterNearMaterial.positionNode;
       const screen=oceanTSL.screenUV;
       const cosine=normalView.dot(positionView.negate().normalize()).abs().clamp(0,1);
-      const offset=normalView.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.025);
+      const offset=normalView.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
       const candidate=screen.add(offset).clamp(.003,.997);
       const displacedRaw=texture(colorProbeTarget.depthTexture,candidate).r;
       const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
-      const accepted=displacedZ.greaterThan(surfaceZ.add(.04));
+      const accepted=displacedZ.greaterThan(surfaceZ.add(.04)).and(displacedZ.sub(sceneZ).abs().lessThan(path.mul(.35).add(.25)));
       const refractedUV=accepted.select(candidate,screen);
       const refractedZ=accepted.select(displacedZ,sceneZ);
       const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(rayScale).min(80);
@@ -392,6 +394,8 @@ function updateColorProbe(t){
       const reflectedSky=vec3(.53,.68,.77).mul(float(1).sub(skyBlend)).add(vec3(.18,.39,.60).mul(skyBlend));
       const opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel));
       refractionProbeMaterial.colorNode=valid.select(opticalColor,captured);
+      refractionProbeMaterial.depthWrite=true;
+      refractionProbeMaterial.depthTest=true;
       refractionProbeMaterial.toneMapped=false;
       const display=new THREE.MeshBasicNodeMaterial();
       display.colorNode=texture(pathProbeTarget.texture,uv());display.depthTest=false;display.depthWrite=false;display.toneMapped=false;
@@ -10332,4 +10336,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.66 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.67 -->

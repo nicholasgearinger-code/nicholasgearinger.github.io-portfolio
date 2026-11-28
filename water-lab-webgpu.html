@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.26 Connected breakers and entrained coastal air</title>
+<title>Rift Water Lab · WebGPU 28.14.27 Local 3D coastal aerated flow</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.26</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.27</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6554,6 +6554,99 @@ function seedCoastalAir(p,x,y,z,energy){
  const seed=++coastalAirSeed,r=bubbleHash(seed+31);
  coastalAir.push({x,y,z,vx:p.fx*(p.speed*.55+r*.35),vy:.12+r*.55,vz:p.fz*(p.speed*.55+r*.35),mass:Math.max(.05,energy),radius:.035+.095*r,age:0,life:1.2+2*r,seed});
 }
+// Local 3D Eulerian aerated-flow patch, coupled to the wet/dry solver.
+// Explicit xyz velocities, pressure projection and semi-Lagrangian gas transport.
+// Coast coordinates are fixed in world space; the patch follows the observer
+// only when crossing a tile boundary, never moving the island itself.
+const CVX=32,CVY=12,CVZ=24,CVH=.4,CVV=.13,CVN=CVX*CVY*CVZ;
+let coastalVolume=null,coastalVolumeLast=-1;
+const cvId=(i,j,k)=>(k*CVY+j)*CVX+i;
+const cvClamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+function createCoastalVolume(){
+ const a={ox:0,oz:0,ready:false};
+ for(const name of ['u','v','w','nu','nv','nw','gas','ng','p','np','div'])a[name]=new Float32Array(CVN);
+ a.wet=new Uint8Array(CVN);a.surface=new Float32Array(CVX*CVZ);a.depth=new Float32Array(CVX*CVZ);a.column=new Float32Array(CVX*CVZ);
+ return a;
+}
+function cvSample(arr,x,y,z){
+ x=cvClamp(x,0,CVX-1.001);y=cvClamp(y,0,CVY-1.001);z=cvClamp(z,0,CVZ-1.001);
+ const i=Math.floor(x),j=Math.floor(y),k=Math.floor(z),u=x-i,v=y-j,w=z-k;
+ const a=cvId(i,j,k),b=a+CVX*CVY;
+ const lo=arr[a]*(1-u)+arr[a+1]*u,hi=arr[a+CVX]*(1-u)+arr[a+CVX+1]*u;
+ const lo2=arr[b]*(1-u)+arr[b+1]*u,hi2=arr[b+CVX]*(1-u)+arr[b+CVX+1]*u;
+ return (lo*(1-v)+hi*v)*(1-w)+(lo2*(1-v)+hi2*v)*w;
+}
+const cvBore={};
+function stepCoastalVolume(t){
+ if(!shoreHydro||!boat||breakingMode!=='advanced'||foamStrength<=.01){if(coastalVolume)coastalVolume.ready=false;return;}
+ const actor=walkMode&&player?player:boat,x=actor.position.x,z=actor.position.z;
+ const offset=z-islandCoastZ(x);
+ if(Math.abs(x)>72||offset<10||offset>42){if(coastalVolume)coastalVolume.ready=false;return;}
+ if(t-coastalVolumeLast<.05)return;
+ const dt=.05;coastalVolumeLast=t;
+ const a=coastalVolume||(coastalVolume=createCoastalVolume());
+ const ox=Math.round(x/3.2)*3.2-CVX*CVH*.5,oz=19.5;
+ if(!a.ready||Math.abs(ox-a.ox)>3){
+  // Preserve overlapping cells during horizontal tile shifts.
+  const shift=Math.round((ox-a.ox)/CVH);
+  for(const name of ['u','v','w','gas']){
+   const src=a[name],dst=new Float32Array(CVN);
+   if(a.ready)for(let k=0;k<CVZ;k++)for(let j=0;j<CVY;j++)for(let i=0;i<CVX;i++){const q=i+shift;if(q>=0&&q<CVX)dst[cvId(i,j,k)]=src[cvId(q,j,k)];}
+   a[name]=dst;
+  }
+  a.ox=ox;a.oz=oz;a.ready=true;
+ }
+ const wet=a.wet;
+ for(let k=0;k<CVZ;k++)for(let i=0;i<CVX;i++){
+  const wx=a.ox+(i+.5)*CVH,wz=islandCoastZ(wx)+a.oz+(k+.5)*CVH;
+  const b=sampleShoreBore(wx,wz,cvBore),col=k*CVX+i;
+  a.surface[col]=b.height;a.depth[col]=b.depth;
+  for(let j=0;j<CVY;j++){
+   const id=cvId(i,j,k),d=(j+.5)*CVV;
+   wet[id]=b.weight>.02&&d<b.depth?1:0;
+   if(!wet[id]){a.nu[id]=a.nv[id]=a.nw[id]=a.ng[id]=0;continue;}
+   const blend=.16,roll=b.air*Math.exp(-d*2.8),phase=wx*2.1+wz*1.7-t*2.4;
+   const u=a.u[id],v=a.v[id],w=a.w[id];
+   const sx=i-u*dt/CVH,sy=j+v*dt/CVV,sz=k-w*dt/CVH;
+   a.nu[id]=cvClamp(cvSample(a.u,sx,sy,sz)*(1-blend)+b.vx*blend+Math.sin(phase)*roll*.12,-2.5,2.5);
+   a.nw[id]=cvClamp(cvSample(a.w,sx,sy,sz)*(1-blend)+b.vz*blend+Math.cos(phase)*roll*.18,-2.5,2.5);
+   a.nv[id]=cvClamp(cvSample(a.v,sx,sy,sz)*.89+roll*Math.sin(phase+d*8)*.18,-1,1);
+   const old=cvSample(a.gas,sx,sy+.20*dt/CVV,sz);
+   a.ng[id]=cvClamp(old*Math.exp(-dt*.65)+dt*roll*(.8+.4*Math.sin(phase+d*5)),0,1);
+  }
+ }
+ const at=(arr,i,j,k,fallback)=>i>=0&&i<CVX&&j>=0&&j<CVY&&k>=0&&k<CVZ&&wet[cvId(i,j,k)]?arr[cvId(i,j,k)]:fallback;
+ const hx=1/(CVH*CVH),hy=1/(CVV*CVV),den=4*hx+2*hy;
+ a.p.fill(0);
+ for(let k=0;k<CVZ;k++)for(let j=0;j<CVY;j++)for(let i=0;i<CVX;i++){
+  const id=cvId(i,j,k);if(!wet[id]){a.div[id]=0;continue;}
+  a.div[id]=(at(a.nu,i+1,j,k,0)-at(a.nu,i-1,j,k,0))/(2*CVH)+(at(a.nv,i,j-1,k,0)-at(a.nv,i,j+1,k,0))/(2*CVV)+(at(a.nw,i,j,k+1,0)-at(a.nw,i,j,k-1,0))/(2*CVH);
+ }
+ for(let pass=0;pass<7;pass++){
+  for(let k=0;k<CVZ;k++)for(let j=0;j<CVY;j++)for(let i=0;i<CVX;i++){
+   const id=cvId(i,j,k);if(!wet[id]){a.np[id]=0;continue;}const p=a.p[id];
+   a.np[id]=((at(a.p,i+1,j,k,p)+at(a.p,i-1,j,k,p)+at(a.p,i,j,k+1,p)+at(a.p,i,j,k-1,p))*hx+(at(a.p,i,j+1,k,p)+at(a.p,i,j-1,k,p))*hy-a.div[id]/dt)/den;
+  }
+  [a.p,a.np]=[a.np,a.p];
+ }
+ for(let k=0;k<CVZ;k++)for(let j=0;j<CVY;j++)for(let i=0;i<CVX;i++){
+  const id=cvId(i,j,k);if(!wet[id])continue;const p=a.p[id];
+  a.nu[id]=cvClamp(a.nu[id]-dt*(at(a.p,i+1,j,k,p)-at(a.p,i-1,j,k,p))/(2*CVH),-2.5,2.5);
+  a.nv[id]=cvClamp(a.nv[id]-dt*(at(a.p,i,j-1,k,p)-at(a.p,i,j+1,k,p))/(2*CVV),-1,1);
+  a.nw[id]=cvClamp(a.nw[id]-dt*(at(a.p,i,j,k+1,p)-at(a.p,i,j,k-1,p))/(2*CVH),-2.5,2.5);
+ }
+ [a.u,a.nu]=[a.nu,a.u];[a.v,a.nv]=[a.nv,a.v];[a.w,a.nw]=[a.nw,a.w];[a.gas,a.ng]=[a.ng,a.gas];
+ for(let k=0;k<CVZ;k++)for(let i=0;i<CVX;i++){let sum=0;for(let j=0;j<CVY;j++)sum+=a.gas[cvId(i,j,k)]*CVV;a.column[k*CVX+i]=sum;}
+}
+function coastalVolumeOpticalDepth(x,z){
+ const a=coastalVolume;if(!a?.ready)return 0;
+ const u=(x-a.ox)/CVH-.5,v=(z-islandCoastZ(x)-a.oz)/CVH-.5;
+ if(u<0||v<0||u>=CVX-1||v>=CVZ-1)return 0;
+ const i=Math.floor(u),k=Math.floor(v),f=u-i,g=v-k,q=k*CVX+i;
+ const d=(a.column[q]*(1-f)+a.column[q+1]*f)*(1-g)+(a.column[q+CVX]*(1-f)+a.column[q+CVX+1]*f)*g;
+ return d*Math.min(1,u/2,v/2,(CVX-1-u)/2,(CVZ-1-v)/2);
+}
+
 function updateCoastalReconstruction(dt,t){
  if(!shoreHydro||!scene)return;
  dt=Math.min(.05,Math.max(0,dt));
@@ -6598,7 +6691,7 @@ function updateCoastalReconstruction(dt,t){
  // This keeps foam attached to actual swash instead of a painted border.
  if(foamStrength>.01){
   const actor=walkMode&&player?player:boat;
-  if(actor)for(let i=0;i<8;i++){
+  if(actor)for(let i=0;i<5;i++){
    const seed=++coastalAirSeed,c=Math.floor(bubbleHash(seed+17)*SHORE_COLUMNS),j=Math.floor(bubbleHash(seed+19)*SHORE_CELLS),k=c*SHORE_CELLS+j;
    if(shoreHydro.breaker[k]<.16||shoreHydro.h[k]<.012||shoreHydro.solid[k])continue;
    const x=-65+130*c/(SHORE_COLUMNS-1)+(bubbleHash(seed+23)-.5)*.7,z=islandCoastZ(x)+SHORE_INNER+(j+.5)*SHORE_DZ;
@@ -8041,11 +8134,12 @@ function updateIslandWaterExclusion(geo,baseCoords,cx,cz){
  target.fill(0,n);geo.index.needsUpdate=true;geo.setDrawRange(0,n);
 }
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
- if(b.weight<=0||Math.max(b.foam,b.air)<=.015)return;
+ if(b.weight<=0)return;
  const ax=x-t*b.vx*.65,az=z-t*b.vz*.65;
  const grain=.5+.25*Math.sin(ax*5.3+az*7.7)+.2*Math.sin(ax*11.4-az*9.2);
  const f=Math.max(0,Math.min(1,b.foam*foamStrength*1.6-grain*.38));
- const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*8))*foamStrength;
+ const volume=coastalVolumeOpticalDepth(x,z);
+ const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
  const white=Math.min(.96,1-Math.exp(-f*3-gas*.8))*b.weight*Math.min(1,b.depth/.035);
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
 }
@@ -9505,6 +9599,7 @@ async function init3D(forceWebGL=false){
    trackWake(dt);
    advanceBreakingFoam(dt,time);
    updatePlunges(dt,time);
+   stepCoastalVolume(time);
    updateCoastalReconstruction(dt,time);
    updateAP(dt,time);
    updateHullAP(dt,time);
@@ -9690,4 +9785,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.26 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.27 -->

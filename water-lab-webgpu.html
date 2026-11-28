@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.3 Underwater contrast and focused light</title>
+<title>Rift Water Lab · WebGPU 28.13.4 Filamentary caustic structure</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.4</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1474,17 +1474,17 @@ function tensorCausticResponse(a,b,shear,softDepth,eyeDistance){
  const e1=mean.add(radius).abs(),e2=mean.sub(radius).abs();
  const compressed=e1.min(e2),stretched=e1.max(e2);
  const distanceFade=smoothstep(6,35,eyeDistance);
- const width=softDepth.mul(.14).add(distanceFade.mul(.085)).add(.075);
+ const width=softDepth.mul(.12).add(distanceFade.mul(.10)).add(.065);
  const narrow=compressed.mul(compressed).add(width.mul(width)).sqrt();
  const wide=stretched.mul(stretched).add(width.mul(width)).sqrt();
  const flux=float(1).div(narrow.mul(wide).max(.018)).sub(.92).max(0);
- const fold=float(1).sub(compressed.div(width.mul(2.2)).clamp(0,1)).pow(1.65);
+ const fold=float(1).sub(compressed.div(width.mul(2.0)).clamp(0,1)).pow(1.8);
  const anisotropy=stretched.sub(compressed).div(stretched.add(compressed).add(.12)).clamp(0,1);
  const convergence=float(1).sub(smoothstep(.20,.85,stretched));
  const intensity=float(1).sub(flux.mul(-.22).exp());
- const filament=fold.mul(anisotropy.mul(.60).add(.40)).mul(intensity).mul(1.65);
- const knot=fold.mul(convergence).mul(intensity).mul(.85);
- const pool=float(1).sub(flux.mul(-.075).exp()).mul(.38);
+ const filament=fold.mul(anisotropy.mul(.95).add(.18)).mul(intensity).mul(2.1);
+ const knot=fold.mul(convergence).mul(intensity).mul(.35);
+ const pool=float(1).sub(flux.mul(-.055).exp()).mul(.12);
  const expansion=smoothstep(.95,2.2,compressed).mul(.22);
  return {radiance:filament.add(knot).add(pool).mul(float(1).sub(distanceFade.mul(.45))),expansion};
 }
@@ -3014,16 +3014,18 @@ function setupContinuousFloor(mat,detail){
   const grain=sandA.mul(.24).add(.76);
   const transmission=texture(waveTransmissionTexture,uv.clamp(.001,.999)).r;
   const shaded=float(1).sub(float(1).sub(transmission).mul(localMask).mul(shadow));
-  const bedLight=vec3(.74,.84,.88).mul(depth.mul(-.035).exp());
+  const bedLight=vec3(.69,.79,.85).mul(depth.mul(-.039).exp());
   mat.colorNode=materialColor.rgb.mul(grain).mul(shaded).mul(bedLight);
   // Classic mode retains the existing emissive map; wave mode replaces it.
   // Focused light must obey the same occlusion as diffuse sunlight.
   const spectralTint=vec3(.065,.022,.008).mul(opticalPath.sub(6).max(0).negate()).exp();
   // Contrast enhancement rather than a uniform increase in floor emission.
-  const nearShore=float(1).sub(smoothstep(1.2,4,depth));
+  const nearShore=float(1).sub(smoothstep(1.0,3.5,depth));
   // Redistribute broad illumination into elongated principal-curvature folds.
   const shapeNear=tensorCausticResponse(float(1).sub(xx.mul(bend)),float(1).sub(zz.mul(bend)),xzCurvature.mul(bend),softDepth,eyeDistance);
-  const focusedLight=light.max(vec3(0)).mul(.48).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(.75)).min(vec3(1.65));
+  // Preserve dark gaps: broad irradiance is weighted by the local optical fold.
+  const structure=shapeNear.radiance.clamp(0,1.25);
+  const focusedLight=light.max(vec3(0)).mul(structure.mul(.24).add(.22)).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(1.05)).min(vec3(1.55));
   const shapedLight=light.mul(float(1).sub(nearShore)).add(focusedLight.mul(nearShore));
   const litCaustic=shapedLight.mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
   // Approximate added diffuse irradiance using receiver albedo and orientation.
@@ -8884,4 +8886,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.13.4 -->

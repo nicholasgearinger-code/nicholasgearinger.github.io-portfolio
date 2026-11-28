@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.4 Filamentary caustic structure</title>
+<title>Rift Water Lab · WebGPU 28.13.5 Terrain-aware photon transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2036,6 +2036,18 @@ fn spectral(xz:vec2f)->f32{
  return mix(mix(fft[y*64u+x],fft[y*64u+xx],f.x),mix(fft[yy*64u+x],fft[yy*64u+xx],f.x),f.y);
 }
 fn deposit(k:u32,v:f32){atomicAdd(&energy[k],u32(round(max(0.0,v)*65536.0)));}
+fn bedDepth(w:vec2f)->f32{
+ let x=w.x;let z=w.y;
+ let dist=length(vec2f(x*0.83,(z+11.0)*0.92));
+ let t=smoothstep(16.0,111.0,dist);
+ let basin=3.8+27.0*t;
+ let coast=-39.0+x*x/155.0+1.05*sin(x*0.105)+0.42*sin(x*0.235+1.1);
+ let waterline=coast+20.18;
+ let offshore=max(0.0,z-waterline);
+ let shelf=0.16+5.6*smoothstep(0.0,27.0,offshore);
+ let mask=(1.0-smoothstep(56.0,65.0,abs(x)))*(1.0-smoothstep(27.0,85.0,offshore))*clamp((z-waterline+25.0)/20.0,0.0,1.0);
+ return max(0.12,mix(basin,min(basin,shelf),mask)+0.025*sin(x*0.085+z*0.041)*cos(z*0.072-x*0.028));
+}
 fn rayHash(v:u32)->f32{var h=v;h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;h=h^(h>>16u);return f32(h&0x00ffffffu)/16777216.0;}
 @compute @workgroup_size(8,8)
 fn trace(@builtin(global_invocation_id) id:vec3u){
@@ -2048,7 +2060,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let local=world-vec2f(p[8],p[9]);
  let dist=length(vec2f(local.x*0.83,(local.y+11.0)*0.92));
  let t=clamp((dist-16.0)/95.0,0.0,1.0);
- let depth=max(0.6,3.8+27.0*t*t*(3.0-2.0*t)+0.48*sin(local.x*0.085+local.y*0.041)*cos(local.y*0.072-local.x*0.028)*(1.0-t));
+ let depth=bedDepth(world);
  var slope=vec2f(0.0);var elevation=0.0;
  for(var k=0u;k<13u;k++){
   let q=16u+k*5u;let wave=vec2f(p[q],p[q+1u]);
@@ -2091,15 +2103,24 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
  let flatShift=flatRay.xz/max(0.15,-flatRay.y);
  let rayShift=ray.xz/max(0.15,-ray.y);
  let travel=max(0.6,depth+elevation);
- let offset=flatShift*travel+(rayShift-flatShift)*min(travel,18.0)*p[5]/(1.0-1.0/1.333);
- let receiver=world+offset;
+ var path=max(0.05,depth+elevation);
+ // Intersect the refracted direction with the sloping world-space shelf.
+ // Fixed iteration budget, damped to avoid oscillation at steep terrain.
+ let direction=flatShift+(rayShift-flatShift)*p[5]/(1.0-1.0/1.333);
+ for(var j=0u;j<3u;j++){
+  path=mix(path,max(0.05,bedDepth(world+direction*path)+elevation),0.65);
+ }
+ let receiver=world+direction*path;
+ let receiverDepth=bedDepth(receiver);
+ let shallow=1.0-smoothstep(3.0,8.0,receiverDepth);
+ if(shallow<=0.0){return;}
  let hit=vec2f(receiver.x-p[1],p[2]-receiver.y)*NF/p[3]+(NF*0.5-0.5);
  let ij=vec2i(floor(hit));if(any(ij<vec2i(1))||any(ij>=vec2i(i32(N)-2))){return;}
  let f=fract(hit);let k=u32(ij.y*i32(N)+ij.x);
  let incidence=clamp(dot(-incident,normal),0.0,1.0);
  // Fresnel transmission, with per-stratum energy normalized by area.
  let fresnel=0.0204+0.9796*pow(1.0-incidence,5.0);
- let e=exp(-travel*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0]);
+ let e=exp(-path*p[6]/max(0.25,-ray.y))*(1.0-fresnel)*incidence*(NF/p[0])*(NF/p[0]);
  if(p[12]>0.5){
   let nearest=vec2i(floor(hit+vec2f(0.5)));
   let q=hit-vec2f(nearest);
@@ -2161,6 +2182,7 @@ function lightFieldCode(){
   let travel=depths[layer]+elevation;
   if(travel<=0.05){continue;}
   let receiver=world+flatShift*travel+(rayShift-flatShift)*min(travel,18.0)*p[5]/(1.0-1.0/1.333);
+  if(depths[layer]>bedDepth(receiver)){continue;}
   let hit=vec2f(receiver.x-p[1],p[2]-receiver.y)*NF/p[3]+(NF*0.5-0.5);
   let ij=vec2i(floor(hit));if(any(ij<vec2i(1))||any(ij>=vec2i(i32(N)-1))){continue;}
   let f=fract(hit);let k=layer*N*N+u32(ij.y)*N+u32(ij.x);
@@ -3006,7 +3028,7 @@ function setupContinuousFloor(mat,detail){
    const photonCore=photonPeak.pow(.82);
    const photonShoulder=photonPeak.pow(.48).mul(.20);
    const photonLight=vec3(.97,1,1).mul(photonCore.mul(2.65).add(photonShoulder));
-   const physicalMix=coverage.mul(smoothstep(.6,3.5,depth).mul(.42).add(.25));
+   const physicalMix=coverage.mul(.82);
    light=light.mul(float(1).sub(physicalMix)).add(photonLight.mul(physicalMix));
    mat.userData.floorPhotonValid=photonValid;
   }
@@ -3026,7 +3048,12 @@ function setupContinuousFloor(mat,detail){
   // Preserve dark gaps: broad irradiance is weighted by the local optical fold.
   const structure=shapeNear.radiance.clamp(0,1.25);
   const focusedLight=light.max(vec3(0)).mul(structure.mul(.24).add(.22)).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(1.05)).min(vec3(1.55));
-  const shapedLight=light.mul(float(1).sub(nearShore)).add(focusedLight.mul(nearShore));
+  let shapedLight=light.mul(float(1).sub(nearShore)).add(focusedLight.mul(nearShore));
+  if(mat.userData.floorPhotonValid){
+   const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.78);
+   const deposited=local.rgb.mul(1.65);
+   shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
+  }
   const litCaustic=shapedLight.mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
   // Approximate added diffuse irradiance using receiver albedo and orientation.
   const receiver=oceanTSL.normalWorld.normalize().dot(vec3(16,35,8).normalize()).max(0);
@@ -8886,4 +8913,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.13.5 -->

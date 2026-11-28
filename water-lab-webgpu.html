@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.46 Volumetric wave crest illumination</title>
+<title>Rift Water Lab · WebGPU 28.14.47 Connected coastal breaker dynamics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.46</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.47</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6569,26 +6569,26 @@ function plungeProfile(v,age,height){
 function crestFold(along,side,p,out){
  const a=p.age/p.life,H=p.height,L=Math.max(1.25,H*1.8),half=p.width*.5;
  if(Math.abs(along)>=L||Math.abs(side)>=half)return false;
- const u=along/L,edge=1-u*u,span=1-(side/half)**2;
- // A tapered Lagrangian crest: the rear face feeds a gravity-driven lip.
+ const u=along/L,s=side/half,span=1-s*s;
  const smooth=v=>{v=Math.max(0,Math.min(1,v));return v*v*(3-2*v);};
- const ramp=smooth(a/.36),decay=smooth((1-a)/.34);
- // Uneven crest sections roll at slightly different phases without frame noise.
- const s=side/half,phaseOffset=.065*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0));
- const localAge=Math.max(0,a+phaseOffset*span);
- const w=edge*edge*span*span*ramp*decay;
- const q=(u+.16+.07*Math.sin(s*3.4+(p.shapePhase||0)))/.43,bell=Math.exp(-q*q);
- const flight=Math.max(0,(localAge-.32)*p.life);
- const lipSpeed=Math.sqrt(9.81*H)*.72;
- const tipHeight=H*.94+Math.sqrt(9.81*H)*.48*flight-4.905*flight*flight;
- const travel=Math.min(H*1.9,lipSpeed*flight);
- const jetMix=smooth((localAge-.25)/.22);
- const shoulder=H*w*(.22+.78*Math.exp(-((u+.32)**2)/.23));
- // Base FFT swell already carries the bulk of wave elevation; fold only the excess lip.
- const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*3):1;
+ const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0)))*span;
+ const localAge=Math.max(0,a+phaseOffset),rise=smooth(localAge/.30),fall=smooth((1-localAge)/.32);
+ const envelope=(1-u*u)**2*span*span*rise*fall;
+ const root=-.16+.055*Math.sin(s*3.4+(p.shapePhase||0));
+ const q=(u-root)/.34,bell=Math.exp(-q*q);
+ const flight=Math.max(0,(localAge-.32)*p.life),speed=Math.sqrt(9.81*H);
+ const travel=Math.min(H*1.9,speed*.72*flight);
+ const tipHeight=H*.94+speed*.48*flight-4.905*flight*flight;
+ const roll=smooth((localAge-.22)/.30);
+ // A narrow forward jet and a descending front face produce a Lagrangian overhang.
+ // The rear shoulder remains connected to the base ocean, with zero displacement at the edges.
+ const shoulder=H*(.18+.82*Math.exp(-((u+.36)**2)/.23));
+ const front=smooth((u-root)/.47),drop=H*.38*front*roll;
+ const jet=travel*bell+H*.88*roll*bell;
+ const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*4):1;
  const coastal=p.coastal?1:0;
- out.forward=travel*bell*w*(.70+.85*coastal)*jetMix*residual;
- out.up=(shoulder*(1-jetMix)+jetMix*(shoulder*(1-.65*bell)+Math.max(0,tipHeight)*bell*w))*(.46+.40*coastal)*residual;
+ out.forward=jet*envelope*roll*(.75+.55*coastal)*residual;
+ out.up=Math.max(-H*.12,shoulder*(1-roll*.65*bell)+roll*Math.max(0,tipHeight)*bell-drop)*envelope*(.52+.40*coastal)*residual;
  return true;
 }
 const crestOffset={forward:0,up:0};
@@ -6639,7 +6639,7 @@ function crestFoamSource(x,z){
   const width=.62+.40*Math.max(0,(a-.55)/.45);
   const ridge=Math.exp(-(((along-lip)/width)**2));
   const collapse=a>.65?Math.exp(-(((along-lip-.38)/.85)**2))*Math.min(1,(a-.65)*5):0;
-  const irregular=.72+.28*Math.sin(side*3.7+p.x*.53+p.z*.31);
+  const irregular=.78+.15*Math.sin(side*3.7+p.shapePhase)+.07*Math.sin(side*8.3-p.shapePhase);
   total+=crestFoamPhase(a)*span*span*irregular*(ridge*.95+collapse*.65)*Math.min(1,p.height);
  }
  return Math.min(1.4,total*breakingIntensity*whitecapIntensity);
@@ -6679,14 +6679,15 @@ function updateCoastalBreakers(a,t){
    if(h<.055||a.solid[k]||Math.hypot(x-actor.position.x,z-actor.position.z)>28)continue;
    const u=-a.q[k]/Math.max(.015,h),eta=h+a.bed[k];
    const steep=Math.max(0,(eta-a.h[k-1]-a.bed[k-1])/SHORE_DZ);
-   const energy=Math.max(a.breaker[k]*.65,steep*.8)*Math.max(0,u)*Math.sqrt(h);
+   const froude=Math.max(0,u)/Math.sqrt(9.81*Math.max(.055,h));
+   const energy=Math.max(a.breaker[k]*.65,steep*.8)*Math.max(0,u)*Math.sqrt(h)*(.65+.35*Math.min(2,froude));
    if(energy<=score||plungePool.some(p=>Math.hypot(p.x-x,p.z-z)<3.2))continue;
    score=energy;best={x,z,h,u,eta};
   }
  }
  if(!best)return;
  const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1),inv=1/Math.hypot(1,slope);
- plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:1.35,height:Math.max(.11,Math.min(.52,best.h*.85,Math.max(.12,best.eta)*1.2)),width:Math.min(6.2,2.8+best.h*5+best.u*.65),shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
+ plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:Math.max(1.05,Math.min(1.65,1.05+best.h*.65)),height:Math.max(.11,Math.min(.72,best.h*.90,Math.max(.12,best.eta)*1.35)),width:Math.min(8,3.2+best.h*6+best.u*.75),shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
 }
 // Compact 3D coastal reconstruction: a two-sided parametric liquid
 // sheet can fold back over itself, unlike the shallow-water heightfield.
@@ -7021,7 +7022,7 @@ function updatePlunges(dt,t){
    for(let k=-1;k<=1;k++){
     const side=k*p.width*.22,root=-.16*Math.max(1.25,p.height*1.8);
     crestFold(root,side,p,breakerFoldScratch);
-    const landing=root+Math.min(p.height*1.9,Math.sqrt(9.81*p.height)*.72*flight)*.70+travelSpeed*.08;
+    const landing=root+breakerFoldScratch.forward+travelSpeed*.08;
     const x=p.x+p.fx*landing+p.fz*side,z=p.z+p.fz*landing-p.fx*side;
     if(!p.coastal&&seabedDepth(x,z)<.18)continue;
     if(p.coastal&&shoreHydro){const c=Math.max(0,Math.min(SHORE_COLUMNS-1,Math.round((x+65)/130*(SHORE_COLUMNS-1)))),j=Math.max(0,Math.min(SHORE_CELLS-1,Math.floor((z-islandCoastZ(x)-SHORE_INNER)/SHORE_DZ)));const k=c*SHORE_CELLS+j;if(!shoreHydro.solid[k]){for(let dj=-2;dj<=2;dj++){const jj=j+dj;if(jj<0||jj>=SHORE_CELLS)continue;const id=c*SHORE_CELLS+jj;if(shoreHydro.solid[id]||shoreHydro.h[id]<.003)continue;const w=Math.exp(-dj*dj*.55);shoreHydro.breaker[id]=Math.min(1,shoreHydro.breaker[id]+.8*w);shoreHydro.air[id]=Math.min(1,shoreHydro.air[id]+.65*w);shoreHydro.q[id]-=Math.min(.30,shoreHydro.h[id]*p.speed*.24)*w;}}}
@@ -10059,4 +10060,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.46 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.47 -->

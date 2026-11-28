@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.14.60 Spectral transmission preview</title>
+<title>Rift Water Lab · WebGPU 28.14.61 Depth-aware refraction preview</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,13 +115,13 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.60</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.14.61</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
   <div id="frameProfile" style="font-size:11px;line-height:1.4;color:#b5e4e8;margin:4px 0" role="status">Frame profiler: collecting</div>
   <div id="fluidHud" style="font-size:11px;line-height:1.35;color:#a9dce5;margin:4px 0;overflow-wrap:anywhere" role="status">3D fluid: initializing</div>
-  <div id="captureProbeUI" hidden style="font-size:11px;color:#a9e7e6"><span id="captureProbeStatus">Scene color capture: waiting</span> <label><input type="checkbox" id="capturePreview" checked> Preview</label> <select id="captureChannel" aria-label="Capture channel"><option value="color">Color</option><option value="depth">Depth</option><option value="path">Optical path</option><option value="spectral">Spectral transmission</option></select></div>
+  <div id="captureProbeUI" hidden style="font-size:11px;color:#a9e7e6"><span id="captureProbeStatus">Scene color capture: waiting</span> <label><input type="checkbox" id="capturePreview" checked> Preview</label> <select id="captureChannel" aria-label="Capture channel"><option value="color">Color</option><option value="depth">Depth</option><option value="path">Optical path</option><option value="spectral">Spectral transmission</option><option value="refraction" selected>Refracted transmission</option></select></div>
   <details id="diagnostics">
    <summary>Diagnostics &amp; performance</summary>
    <div class="diagnosticBody">
@@ -292,7 +292,7 @@ let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,
 // Stage 1: independent scene-color capture. No changes to the ocean material.
 const captureColorTest=new URLSearchParams(location.search).has('captureColor');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
-let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,spectralProbeMix=null;
+let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
  if(!captureColorTest||colorProbeFault||!nearWater||!isWebGPU)return;
  const label=$('captureProbeStatus');
@@ -338,7 +338,7 @@ function updateColorProbe(t){
    const pending=renderer.render(scene,camera);
    if(pending?.catch)pending.catch(colorProbeFail);
    colorProbeReady=true;colorProbeLast=t;colorProbeFrames++;
-   if(['path','spectral'].includes($('captureChannel').value)&&depthProbeQuad&&!pathProbeFault){
+   if(['path','spectral','refraction'].includes($('captureChannel').value)&&depthProbeQuad&&!pathProbeFault){
     try{
      if(!pathProbeTarget){
       const {texture,vec3,uv,positionView,float}=oceanTSL;
@@ -362,13 +362,32 @@ function updateColorProbe(t){
       const scatter=vec3(.025,.18,.25).mul(vec3(1).sub(transmission));
       spectralProbeMaterial.colorNode=valid.select(captured.mul(transmission).add(scatter),vec3(0));
       spectralProbeMaterial.toneMapped=false;
+      // Experimental optical preview: depth-validated screen-space refraction.
+      const {vec2,normalView,frontFacing}=oceanTSL;
+      refractionProbeMaterial=new THREE.MeshBasicNodeMaterial({side:THREE.DoubleSide});
+      if(waterNearMaterial.positionNode)refractionProbeMaterial.positionNode=waterNearMaterial.positionNode;
+      const screen=oceanTSL.screenUV;
+      const cosine=normalView.dot(positionView.negate().normalize()).abs().clamp(0,1);
+      const offset=normalView.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.025);
+      const candidate=screen.add(offset).clamp(.003,.997);
+      const displacedRaw=texture(colorProbeTarget.depthTexture,candidate).r;
+      const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
+      const accepted=displacedZ.greaterThan(surfaceZ.add(.04));
+      const refractedUV=accepted.select(candidate,screen);
+      const refractedZ=accepted.select(displacedZ,sceneZ);
+      const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(rayScale).min(80);
+      const trans=vec3(.28,.105,.055).mul(opticalPath).negate().exp();
+      const refracted=texture(colorProbeTarget.texture,refractedUV).rgb.mul(trans).add(vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
+      const fresnel=float(.0204).add(float(.9796).mul(float(1).sub(cosine).pow(5)));
+      refractionProbeMaterial.colorNode=valid.select(refracted.mul(float(1).sub(fresnel)),vec3(0));
+      refractionProbeMaterial.toneMapped=false;
       const display=new THREE.MeshBasicNodeMaterial();
       display.colorNode=texture(pathProbeTarget.texture,uv());display.depthTest=false;display.depthWrite=false;display.toneMapped=false;
       pathProbeQuad=new THREE.QuadMesh(display);
      }
      if(pathProbeTarget.width!==w||pathProbeTarget.height!==h)pathProbeTarget.setSize(w,h);
      const probeScene=new THREE.Scene();
-     const proxy=new THREE.Mesh(nearWater.geometry,$('captureChannel').value==='spectral'?spectralProbeMaterial:pathProbeMaterial);
+     const proxy=new THREE.Mesh(nearWater.geometry,$('captureChannel').value==='refraction'?refractionProbeMaterial:$('captureChannel').value==='spectral'?spectralProbeMaterial:pathProbeMaterial);
      nearWater.updateMatrixWorld(true);proxy.matrixAutoUpdate=false;proxy.matrix.copy(nearWater.matrixWorld);proxy.frustumCulled=false;probeScene.add(proxy);
      renderer.setRenderTarget(pathProbeTarget);renderer.clear();
      const pathPending=renderer.render(probeScene,camera);
@@ -399,7 +418,7 @@ function drawColorProbe(){
   renderer.setViewport(8,size.y*.45,w,previewH);
   renderer.setScissor(8,size.y*.45,w,previewH);renderer.setScissorTest(true);
   const wantsDepth=$('captureChannel').value==='depth';
-  const wantsPath=['path','spectral'].includes($('captureChannel').value);
+  const wantsPath=['path','spectral','refraction'].includes($('captureChannel').value);
   if(wantsPath&&(!pathProbeQuad||pathProbeFault)){$('captureProbeStatus').textContent='Optical path: '+(pathProbeFault||'waiting for capture');return;}
   const depthSelected=wantsDepth&&depthProbeQuad&&!depthProbeFault;
   if(wantsDepth&&!depthSelected){$('captureProbeStatus').textContent='Depth unavailable: '+(depthProbeFault||'depth target not initialized');return;}
@@ -10167,8 +10186,9 @@ async function init3D(forceWebGL=false){
   $('heading').textContent='Heading: '+((boatHeading*180/Math.PI%360+360)%360).toFixed(0)+'°';
   }
   profile.lighting+=performance.now()-profileMark;profileMark=performance.now();
+  let useScreen=false;
   try{
-   const useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe');
+   useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe');
    updateUnderwaterMirror(clockTime);
    updateRCThickness(clockTime);
    syncLocalWaterOptics();
@@ -10273,4 +10293,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.14.60 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.14.61 -->

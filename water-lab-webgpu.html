@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.17.0 Water radiance and soft refraction</title>
+<title>Rift Water Lab · WebGPU 28.17.1 Depth-safe optical reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.17.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -297,6 +297,7 @@ let sharedSurfaceSigma=null,liveMicroControls=null;
 const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics');
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
+const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -396,7 +397,7 @@ function updateColorProbe(t){
        for(const w of opticalMicroRipples){
         const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
-        const slope=phase.cos().mul(w.amplitude*(directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
+        const slope=phase.cos().mul(w.amplitude*(depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
         sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
        }
        opticalWorldNormal=base.add(vec3(sx,0,sz)).normalize();
@@ -411,8 +412,13 @@ function updateColorProbe(t){
       const soft=oceanTSL.smoothstep;
       const depthTolerance=path.mul(.35).add(.25);
       const confidence=soft(.025,.16,displacedZ.sub(surfaceZ)).mul(float(1).sub(soft(depthTolerance.mul(.45),depthTolerance,displacedZ.sub(sceneZ).abs())));
-      const refractedUV=refinedLiveRadiance?screen.add(candidate.sub(screen).mul(confidence)):accepted.select(candidate,screen);
-      const refractedZ=refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
+      // Fade displaced color samples, not their coordinates: interpolated UVs can
+      // cross a foreground edge that was never depth-tested.
+      const distanceFade=float(1).sub(soft(12,60,positionView.length()));
+      const grazingFade=soft(.07,.27,cosine);
+      const safeWeight=confidence.mul(distanceFade).mul(grazingFade);
+      const refractedUV=depthSafeReconstruction?candidate:refinedLiveRadiance?screen.add(candidate.sub(screen).mul(confidence)):accepted.select(candidate,screen);
+      const refractedZ=depthSafeReconstruction?sceneZ.add(displacedZ.sub(sceneZ).mul(safeWeight)):refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
       const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(rayScale).min(80);
       const trans=sharedSurfaceSigma.mul(opticalPath).negate().exp();
       const Vworld=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -425,7 +431,9 @@ function updateColorProbe(t){
       const deep=soft(3,22,opticalPath);
       const scatterTint=vec3(.018,.22,.27).mul(float(1).sub(deep)).add(vec3(.008,.075,.17).mul(deep));
       const waterRadiance=scatterTint.mul(vec3(1).sub(trans)).mul(facingSun.mul(.38).add(.62)).add(vec3(.025,.22,.17).mul(thin).mul(forward.mul(.8).add(.2)).mul(facingSun));
-      const refracted=texture(colorProbeTarget.texture,refractedUV).rgb.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
+      const displacedColor=texture(colorProbeTarget.texture,refractedUV).rgb;
+      const transmittedColor=depthSafeReconstruction?captured.mul(float(1).sub(safeWeight)).add(displacedColor.mul(safeWeight)):displacedColor;
+      const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
       const fresnel=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
       // Approximate sky reflection until the shared reflection capture is connected.
       const reflectedRay=positionView.normalize().reflect(opticalNormal);
@@ -454,7 +462,7 @@ function updateColorProbe(t){
        const glint=refinedLiveRadiance?alignment.pow(310).mul(.62).add(alignment.pow(85).mul(.045)).mul(liveMicroControls.z.clamp(0,2)):alignment.pow(180).mul(directionalLiveReflection?.85:.22).add(alignment.pow(42).mul(directionalLiveReflection?.14:.045)).mul(liveMicroControls.z.clamp(0,2));
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(glint));
       }
-      const coverage=soft(-.015,.065,sceneZ.sub(surfaceZ));
+      const coverage=depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
       refractionProbeMaterial.depthTest=true;
@@ -10412,4 +10420,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.17.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.17.1 -->

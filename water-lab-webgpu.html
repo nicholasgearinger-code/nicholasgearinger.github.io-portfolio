@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.13.6 Directional photon reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.13.7 Unified shallow receiver caustics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -109,7 +109,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.6</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.13.7</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1624,6 +1624,10 @@ function createUnderwaterReceiver(options){
     light=light.add(vec3(.98,1,1).mul(detail.mul(1.55).add(peaks.mul(.60))));
    }
   }
+  if(field){
+   const sharedWeight=field.mask.mul(.94);
+   light=light.mul(float(1).sub(sharedWeight)).add(sharedReceiverPhotons(field,positionWorld).mul(sharedWeight));
+  }
   // Refracted sunlight is closer to vertical than the incident air ray.
   const receiverCos=normalWorld.normalize().dot(vec3(.326,1,.163).normalize());
   // Refracted angular spread illuminates near-vertical facets without lighting backsides.
@@ -1791,7 +1795,7 @@ function buildUnderwaterScene(){
 // near the surface. Low-resolution comparison remains available by URL.
 const LIGHT_FINE=!new URLSearchParams(location.search).has('coarseLightField');
 const LIGHT_N=LIGHT_FINE?128:96,LIGHT_LAYERS=LIGHT_FINE?8:6,LIGHT_BYTES=LIGHT_N*LIGHT_N*LIGHT_LAYERS*4;
-const LIGHT_DEPTHS=LIGHT_FINE?[.45,1.15,2.1,3.4,5,7,9.2,11.25]:[.75,2.75,4.75,6.75,8.75,10.75];
+const LIGHT_DEPTHS=LIGHT_FINE?[.12,.65,1.6,3.4,5,7,9.2,11.25]:[.12,1.5,3.5,6.75,8.75,10.75];
 const LIGHT_DIRECT=!new URLSearchParams(location.search).has('readbackLightField');
 const LIGHT_ROW_BYTES=LIGHT_N*4,LIGHT_COPY_ROW=Math.ceil(LIGHT_ROW_BYTES/256)*256;
 const LIGHT_COPY_BYTES=LIGHT_COPY_ROW*LIGHT_N*LIGHT_LAYERS;
@@ -1825,7 +1829,7 @@ function sampleLightField(position){
  // photon reconstruction. Interpolate both fields identically in world depth.
  const diffuse=a.g.add(b.g.sub(a.g).mul(layer.sub(lo)));
  const finePhoton=a.b.add(b.b.sub(a.b).mul(layer.sub(lo)));
- const mask=float(1).sub(smoothstep(.28,.46,q.length())).mul(smoothstep(.15,LIGHT_DEPTHS[0],depth)).mul(float(1).sub(smoothstep(LIGHT_DEPTHS[LIGHT_LAYERS-2],LIGHT_DEPTHS[LIGHT_LAYERS-1]+1,depth))).mul(u.w);
+ const mask=float(1).sub(smoothstep(.28,.46,q.length())).mul(smoothstep(.025,.18,depth)).mul(float(1).sub(smoothstep(LIGHT_DEPTHS[LIGHT_LAYERS-2],LIGHT_DEPTHS[LIGHT_LAYERS-1]+1,depth))).mul(u.w);
  const focusFade=float(1).sub(smoothstep(3,8,depth));
  return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,finePhoton:finePhoton.mul(focusFade)};
 }
@@ -1842,6 +1846,15 @@ function initSolidOcclusion(){
  blockerMap.wrapS=blockerMap.wrapT=THREE.ClampToEdgeWrapping;
  blockerMap.generateMipmaps=false;blockerMap.needsUpdate=true;
  blockerControls=oceanTSL.uniform(new THREE.Vector4(0,0,BLOCK_WIDTH,0));
+}
+// Shared receiver radiance: identical photon channels and contrast on sand and solids.
+function sharedReceiverPhotons(field,position){
+ const {float,vec3,smoothstep}=oceanTSL;
+ const distance=oceanTSL.cameraPosition.sub(position).length();
+ const detailFade=float(1).sub(smoothstep(7,30,distance));
+ const fine=field.finePhoton.sub(field.diffuse.mul(.30)).max(0);
+ const focused=field.energy.sub(field.diffuse.mul(.24)).max(0);
+ return vec3(.96,1,1).mul(focused.mul(1.1).add(fine.mul(.65).mul(detailFade)));
 }
 function solidLightVisibility(position){
  if(!blockerMap||!blockerControls)return oceanTSL.float(1);
@@ -3062,11 +3075,16 @@ function setupContinuousFloor(mat,detail){
   // Preserve dark gaps: broad irradiance is weighted by the local optical fold.
   const structure=shapeNear.radiance.clamp(0,1.25);
   const focusedLight=light.max(vec3(0)).mul(structure.mul(.24).add(.22)).add(vec3(.96,1,1).mul(shapeNear.radiance).mul(1.05)).min(vec3(1.55));
-  let shapedLight=light.mul(float(1).sub(nearShore)).add(focusedLight.mul(nearShore));
+  let shapedLight=light.mul(float(1).sub(nearShore.mul(.45))).add(focusedLight.mul(nearShore.mul(.45)));
   if(mat.userData.floorPhotonValid){
    const photonWeight=localMask.mul(mat.userData.floorPhotonValid).mul(.78);
    const deposited=local.rgb.mul(1.65);
    shapedLight=shapedLight.mul(float(1).sub(photonWeight)).add(deposited.mul(photonWeight));
+  }
+  const sharedField=sampleLightField(positionWorld);
+  if(sharedField){
+   const weight=sharedField.mask.mul(.94);
+   shapedLight=shapedLight.mul(float(1).sub(weight)).add(sharedReceiverPhotons(sharedField,positionWorld).mul(weight));
   }
   const litCaustic=shapedLight.mul(float(1).sub(smoothstep(3,8,depth))).mul(spectralTint).mul(shaded.pow(.85)).mul(grain).mul(controls.y).mul(1.25).mul(solidLightVisibility(positionWorld));
   // Approximate added diffuse irradiance using receiver albedo and orientation.
@@ -8927,4 +8945,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.13.6 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.13.7 -->

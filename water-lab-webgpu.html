@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.37.3 Stabilized breaker animation and swash foam</title>
+<title>Rift Water Lab · WebGPU 28.37.4 Smooth continuous coastal crest reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.37.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.37.4</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7683,9 +7683,9 @@ function crestFold(along,side,p,out){
  const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0))+(turbulentCrests?.022*Math.sin(s*13.7+a*4.2+(p.shapePhase||0)):0))*span;
  const localAge=Math.max(0,a+phaseOffset),rise=smooth(localAge/.30),fall=smooth((1-localAge)/.32);
  const spill=naturalBreakers?(p.spill??0):0;
- const envelope=(1-u*u)**2*span*span*rise*fall;
+ const envelope=(1-u*u)**2*(p.coastal?span**1.35:span*span)*rise*fall;
  const root=-.16+.055*Math.sin(s*3.4+(p.shapePhase||0))+(turbulentCrests?.035*Math.sin(s*7.3-a*2+(p.shapePhase||0)):0);
- const q=(u-root)/.34,bell=Math.exp(-q*q);
+ const q=(u-root)/(p.coastal?.48:.34),bell=Math.exp(-q*q);
  const flight=Math.max(0,(localAge-.32)*p.life),speed=Math.sqrt(9.81*H);
  const travel=Math.min(H*(1.9-.65*spill),speed*(.72-.24*spill)*flight);
  const tipHeight=H*.94+speed*.48*flight-4.905*flight*flight;
@@ -7697,8 +7697,9 @@ function crestFold(along,side,p,out){
  const jet=travel*bell+H*.88*roll*bell;
  const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*(naturalBreakers?5.5:4)):1;
  const coastal=p.coastal?1:0;
- const breakup=turbulentCrests?1+roll*span*(.16*Math.sin(s*6.7+u*2.1-a*4+(p.shapePhase||0))+.08*Math.sin(s*11.3-u*3.2+a*6-(p.shapePhase||0))):1;
+ const breakup=turbulentCrests?1+roll*span*(.16*Math.sin(s*6.7+u*2.1-a*4+(p.shapePhase||0))+.08*Math.sin(s*11.3-u*3.2+a*6-(p.shapePhase||0)))*(p.coastal?.30:1):1;
  out.forward=jet*envelope*roll*(.75+.55*coastal)*(1-.38*spill)*residual*breakup;
+ if(p.coastal)out.forward=Math.min(out.forward,L*.19);
  out.up=Math.max(-H*.12,shoulder*(1-roll*.65*bell)+roll*Math.max(0,tipHeight)*bell-drop)*envelope*(.52+.40*coastal)*residual*breakup;
  return true;
 }
@@ -9687,7 +9688,7 @@ function animateWaves(t){
    oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);continue;
   }
   const fade=oceanFieldSupport(wx,wz,36,4);
-  if(fade<=0){arr[i]=wx-cx;arr[i+1]=waterY;arr[i+2]=wz-cz;if(hasCoastalPlunge&&deformConnectedCrest(x,z,arr,i,0))crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);applyUnifiedCoastalFoam(wx,wz,t,bore,nearColorData,i);deformationWeights[i/3]=0;continue;}
+  if(fade<=0){arr[i]=wx-cx;arr[i+1]=waterY;arr[i+2]=wz-cz;const folded=hasCoastalPlunge&&deformConnectedCrest(x,z,arr,i,0);if(folded)crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);applyUnifiedCoastalFoam(wx,wz,t,bore,nearColorData,i);deformationWeights[i/3]=folded?.72:0;continue;}
   arr[i]=wx-cx;arr[i+2]=wz-cz;
   arr[i+1]=waterY;
   if(liquidLift>.002)crestVertices++;
@@ -9752,10 +9753,11 @@ function animateWaves(t){
    const indices=nearGeometry.index.array;
    for(let q=0;q<indices.length;q+=3){
     const ia=indices[q],ib=indices[q+1],ic=indices[q+2];
-    if(ia>=end&&ib>=end&&ic>=end)break;
+    if(ia>=end&&ib>=end&&ic>=end)continue;
     if(!(deformationWeights[ia]>0||deformationWeights[ib]>0||deformationWeights[ic]>0))continue;
     const a=ia*3,b=ib*3,c=ic*3,ux=arr[b]-arr[a],uy=arr[b+1]-arr[a+1],uz=arr[b+2]-arr[a+2],vx=arr[c]-arr[a],vy=arr[c+1]-arr[a+1],vz=arr[c+2]-arr[a+2];
     const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz,nz=ux*vy-uy*vx;
+    if(!Number.isFinite(nx+ny+nz))continue;
     if(deformationWeights[ia]>0){local[a]+=nx;local[a+1]+=ny;local[a+2]+=nz;}
     if(deformationWeights[ib]>0){local[b]+=nx;local[b+1]+=ny;local[b+2]+=nz;}
     if(deformationWeights[ic]>0){local[c]+=nx;local[c+1]+=ny;local[c+2]+=nz;}
@@ -10995,7 +10997,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.37.3 volumetric fallback: '+volumeMarchFault);
+ status('28.37.4 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11430,4 +11432,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.37.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.37.4 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.1 Higher-order spectral scattering</title>
+<title>Rift Water Lab · WebGPU 28.20.2 Spatially varying volumetric light transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10183,6 +10183,17 @@ function setScreenShadowState(enabled){
 const volumeMarchEnabled=!new URLSearchParams(location.search).has('noVolumeMarch');
 const adaptiveSpectralVolume=!new URLSearchParams(location.search).has('oldVolumeTransport');
 const multipleVolumeScatter=!new URLSearchParams(location.search).has('singleVolumeScatter');
+const spatialVolumeTransport=geometryShaderEnabled&&!new URLSearchParams(location.search).has('oldSpatialVolume');
+function sampleVolumeInterface(xz){
+ const {float,vec2,vec4,texture,smoothstep}=oceanTSL;
+ if(!spatialVolumeTransport||!opticalGeometryTexture||!opticalGeometryControls)return {field:vec4(0),weight:float(0)};
+ const c=opticalGeometryControls,q=xz.sub(c.xy).div(c.z.mul(1.25)).add(.5),edge=q.min(float(1).sub(q));
+ const g=q.clamp(0,1).mul(23),ij=g.floor().min(22),fr=g.sub(ij);
+ const tap=(x,y)=>texture(opticalGeometryTexture,vec2(ij.x.add(x+.5).div(32),ij.y.add(y+.5).div(24)));
+ const a=tap(0,0),b=tap(1,0),d=tap(0,1),e=tap(1,1);
+ const field=a.mul(float(1).sub(fr.x)).add(b.mul(fr.x)).mul(float(1).sub(fr.y)).add(d.mul(float(1).sub(fr.x)).add(e.mul(fr.x)).mul(fr.y));
+ return {field,weight:smoothstep(.04,.18,edge.x.min(edge.y)).mul(c.w)};
+}
 let volumeSpectralSigma=null,volumeWaterline=null,volumeScatterCoefficient=null;
 let volumeMarchControls=null,volumeMarchCamera=null,volumeMarchProjection=null,volumeMarchSteps=null,volumeMarchLightDirection=null;
 let volumeMarchActive=false,volumeMarchFault='',volumeMarchBase=null;
@@ -10220,7 +10231,9 @@ function buildVolumeMarch(composed,sceneDepth){
   // Clip the integration interval to the atlas depth domain, not merely scene depth.
   const length=endView.length().min(24);
   const safeY=ray.y.abs().max(.0001).mul(ray.y.greaterThanEqual(0).select(1,-1));
-  const ceiling=adaptiveSpectralVolume?volumeWaterline.sub(.04):float(-.15);
+  const spatial=spatialVolumeTransport&&!!opticalGeometryTexture&&!!opticalGeometryControls;
+  // Conservative upper bound; individual samples test the actual local interface.
+  const ceiling=spatial?volumeWaterline.sub(.04).add(opticalGeometryControls.w.mul(2.0)):adaptiveSpectralVolume?volumeWaterline.sub(.04):float(-.15);
   const top=ceiling.sub(origin.y).div(safeY);
   const bottom=float(-LIGHT_DEPTHS[LIGHT_LAYERS-1]-1).sub(origin.y).div(safeY);
   const near=top.min(bottom).max(0).min(length);
@@ -10239,6 +10252,7 @@ function buildVolumeMarch(composed,sceneDepth){
   const accumulated=vec3(0).toVar();
   const bubbleTransmission=float(1).toVar();
   const bubbleRadiance=vec3(0).toVar();
+  const wetDistance=float(0).toVar();
   If(span.greaterThan(.01).and(controls.x.greaterThan(0)).and(lightControls.w.greaterThan(0)),()=>{
   Loop({start:int(0),end:int(count),type:'int',condition:'<'},({i})=>{
    const distance=begin.add(float(i).add(jitter).mul(step));
@@ -10257,28 +10271,47 @@ function buildVolumeMarch(composed,sceneDepth){
     });
    }
    const depth=point.y.negate().max(0);
-   // Scattering follows the same refracted sunlight direction as the moving surface waves.
-   const mu=ray.dot(volumeMarchLightDirection).clamp(-1,1);
+   let localDepth=depth,localDirection=volumeMarchLightDirection,interfaceWet=float(1),interfaceVisibility=float(1);
+   if(spatial){
+    const entry=point.xz.add(volumeMarchLightDirection.xz.mul(depth.div(volumeMarchLightDirection.y.max(.25))));
+    const here=sampleVolumeInterface(point.xz),sunEntry=sampleVolumeInterface(entry);
+    const h=volumeWaterline.mul(float(1).sub(here.weight)).add(here.field.x.mul(here.weight));
+    localDepth=h.sub(point.y).max(0);
+    interfaceWet=smoothstep(-.05,.18,h.sub(point.y));
+    const normal=vec3(sunEntry.field.y.negate(),1,sunEntry.field.z.negate()).normalize();
+    const sun=vec3(16,35,8).normalize();
+    const incident=sun.negate();
+    const cosine=normal.dot(sun).clamp(0,1);
+    const eta=1/1.333;
+    const refracted=incident.mul(eta).add(normal.mul(cosine.mul(eta).sub(float(1).sub(float(eta*eta).mul(float(1).sub(cosine.mul(cosine)))).max(0).sqrt()))).negate().normalize();
+    localDirection=volumeMarchLightDirection.mul(float(1).sub(sunEntry.weight)).add(refracted.mul(sunEntry.weight)).normalize();
+    const entryFresnel=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
+    interfaceVisibility=float(1).sub(sunEntry.weight.mul(entryFresnel)).mul(float(1).sub(sunEntry.weight.mul(float(1).sub(smoothstep(.03,.35,cosine))).mul(.35)));
+   }
+   // Local Snell refraction steers the scattering phase at each sample.
+   const mu=ray.dot(localDirection).clamp(-1,1);
    const phase=float(.64).div(float(1.36).sub(mu.mul(1.2)).max(.16).pow(1.5)).mul(.78)
     .add(float(.9375).div(float(1.0625).add(mu.mul(.5)).max(.5625).pow(1.5)).mul(.22)).clamp(.25,3);
    const local=point.xz.sub(causticObjectUniforms.floorOrigin),lx=local.x,lz=local.y;
    const shelf=smoothstep(16,111,vec2(lx.mul(.83),lz.add(11).mul(.92)).length());
    const bottom=float(3.8).add(shelf.mul(27)).add(lx.mul(.085).add(lz.mul(.041)).sin().mul(lz.mul(.072).sub(lx.mul(.028)).cos()).mul(.48).mul(float(1).sub(shelf)));
-   const wet=smoothstep(.05,.45,depth).mul(smoothstep(0,.5,bottom.sub(depth)));
+   const wet=(spatial?interfaceWet:smoothstep(.05,.45,depth)).mul(smoothstep(0,.5,bottom.sub(depth)));
    // Spectral absorption accumulates with water depth and camera-to-sample path length.
    const opticalPath=depth.div(controls.z).mul(controls.w).add(distance.mul(.12));
-   const spectral=adaptiveSpectralVolume?volumeSpectralSigma.mul(depth.div(volumeMarchLightDirection.y.max(.25))).negate().exp():vec3(.065,.022,.008).mul(opticalPath.negate()).exp();
+   const spectral=adaptiveSpectralVolume?volumeSpectralSigma.mul(localDepth.div(localDirection.y.max(.25))).negate().exp():vec3(.065,.022,.008).mul(opticalPath.negate()).exp();
    // Integrate the extinction over the whole step, not just its midpoint.
    const integral=float(1).sub(step.mul(controls.y).negate().exp()).div(controls.y.max(.0001));
    const startTransmission=distance.sub(step.mul(jitter)).max(0).mul(controls.y).negate().exp();
    const visibility=solidLightVisibility(point);
    const sigma=volumeSpectralSigma.max(vec3(.001));
-   const spectralIntegral=vec3(1).sub(sigma.mul(step).negate().exp()).div(sigma);
-   const spectralEye=sigma.mul(distance.sub(step.mul(jitter)).sub(begin).max(0)).negate().exp();
-   const transport=adaptiveSpectralVolume?spectralEye.mul(spectralIntegral).mul(field.mask).mul(wet).mul(controls.x):vec3(field.mask.mul(wet).mul(startTransmission).mul(integral).mul(controls.x));
+   const wetStep=spatial?step.mul(wet):step;
+   const spectralIntegral=vec3(1).sub(sigma.mul(wetStep).negate().exp()).div(sigma);
+   const spectralEye=sigma.mul(spatial?wetDistance:distance.sub(step.mul(jitter)).sub(begin).max(0)).negate().exp();
+   if(spatial)wetDistance.addAssign(wetStep);
+   const transport=adaptiveSpectralVolume?spectralEye.mul(spectralIntegral).mul(field.mask).mul(spatial?float(1):wet).mul(controls.x):vec3(field.mask.mul(wet).mul(startTransmission).mul(integral).mul(controls.x));
    // Broad irradiance dominates the water column; fine photon contrast belongs on receivers.
    const broadEnergy=field.diffuse.mul(.78).add(field.energy.mul(.22)).clamp(0,1);
-   const energy=broadEnergy.mul(phase).mul(transport).mul(visibility);
+   const energy=broadEnergy.mul(phase).mul(transport).mul(visibility).mul(interfaceVisibility);
    // Second-order scattering surrogate: broad local irradiance redistributed
    // into a nearly isotropic lobe, including a bounded fill behind blockers.
    const scatterProbability=float(1).sub(depth.div(controls.z).add(distance.mul(.35)).mul(-.065).exp());
@@ -10286,7 +10319,7 @@ function buildVolumeMarch(composed,sceneDepth){
     // Approximate successive scattering orders using a finite local escape path.
     // Spectral single-scattering albedo bounds the energy surviving each order.
     const albedo=vec3(volumeScatterCoefficient).div(sigma).clamp(0,.95);
-    const residence=depth.mul(.65).add(1.5).min(12);
+    const residence=localDepth.mul(.65).add(1.5).min(12);
     const interaction=vec3(1).sub(sigma.mul(residence).negate().exp());
     const retain=albedo.mul(interaction).mul(.68).clamp(0,.72);
     const order2=retain.mul(retain),order3=order2.mul(retain),order4=order3.mul(retain);
@@ -10336,7 +10369,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.1 volumetric fallback: '+volumeMarchFault);
+ status('28.20.2 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10768,4 +10801,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.2 -->

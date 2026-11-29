@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.40.6 Flow coupled coastal curl and turbulent collapse</title>
+<title>Rift Water Lab · WebGPU 28.41.0 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.40.6</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -8498,12 +8498,16 @@ const rcDensity=new Float32Array(RC_SIZE),rcAir=new Float32Array(RC_SIZE);
 const rcCorners=[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
 const rcTets=[[0,5,1,6],[0,1,2,6],[0,2,3,6],[0,3,7,6],[0,7,4,6],[0,4,5,6]];
 const rcIndex=(x,y,z)=>(z*RC_N+y)*RC_N+x;
-function rcSplat(p,air,radius){
+function rcSplat(p,air,radius,anisotropic=false){
  const n=RC_N,h=RC_H,r2=radius*radius;
- for(let z=Math.max(1,Math.floor((p.z-radius)/h));z<=Math.min(n-2,Math.ceil((p.z+radius)/h));z++)
- for(let y=Math.max(1,Math.floor((p.y-radius)/h));y<=Math.min(n-2,Math.ceil((p.y+radius)/h));y++)
- for(let x=Math.max(1,Math.floor((p.x-radius)/h));x<=Math.min(n-2,Math.ceil((p.x+radius)/h));x++){
-  const q=((x*h-p.x)**2+(y*h-p.y)**2+(z*h-p.z)**2)/r2;if(q>=1)continue;
+ const speed=Math.hypot(...p.v)||1,ex=p.v[0]/speed,ey=p.v[1]/speed,ez=p.v[2]/speed;
+ const stretch=anisotropic?1+Math.min(.35,speed*.13):1;
+ const reach=radius*stretch;
+ for(let z=Math.max(1,Math.floor((p.z-reach)/h));z<=Math.min(n-2,Math.ceil((p.z+reach)/h));z++)
+ for(let y=Math.max(1,Math.floor((p.y-reach)/h));y<=Math.min(n-2,Math.ceil((p.y+reach)/h));y++)
+ for(let x=Math.max(1,Math.floor((p.x-reach)/h));x<=Math.min(n-2,Math.ceil((p.x+reach)/h));x++){
+  const dx=x*h-p.x,dy=y*h-p.y,dz=z*h-p.z,along=dx*ex+dy*ey+dz*ez;
+  const q=(Math.max(0,dx*dx+dy*dy+dz*dz-along*along)*stretch+along*along/(stretch*stretch))/r2;if(q>=1)continue;
   const w=(1-q)**2,k=rcIndex(x,y,z);rcDensity[k]+=w;rcAir[k]+=w*air;
  }
 }
@@ -8652,12 +8656,12 @@ function updateReconstruction(g,t){
   const seaAt=(x,z)=>{const u=Math.max(0,Math.min(RC_N-1.001,x/RC_H)),v=Math.max(0,Math.min(RC_N-1.001,z/RC_H)),i=Math.floor(u),j=Math.floor(v),a=u-i,b=v-j;return (sea[j*RC_N+i]*(1-a)+sea[j*RC_N+i+1]*a)*(1-b)+(sea[(j+1)*RC_N+i]*(1-a)+sea[(j+1)*RC_N+i+1]*a)*b;};
   const span=5.6;
   for(const p of g.particles){
-   if(!p.crestLiquid||p.y<seaAt(p.x,p.z)-.12||Math.min(p.x,p.z,span-p.x,span-p.z)<.75)continue;
+   if((!g.coastal&&!p.crestLiquid)||p.y<seaAt(p.x,p.z)-(g.coastal?.28:.12)||Math.min(p.x,p.z,span-p.x,span-p.z)<.75)continue;
    const x=g.ox+p.x,z=g.oz+p.z;
    const coastalGas=g.coastal?sampleShoreBore(x,z,{}):null;
    const gas=coastalGas?Math.min(1,(p.gas||0)*.8+coastalGas.air*.35+coastalGas.roller*.16):foamLayer(x,z,1,entrainedAir)+foamLayer(x,z,0,breakerFilm)*.6;
    const shear=Math.hypot(p.c[1]-p.c[3],p.c[2]-p.c[6],p.c[5]-p.c[7]);
-   rcSplat(p,Math.min(.8,Math.max(0,gas-.08)*.85+Math.max(0,shear-5)*.012)/(g.coastal?Math.max(.7,p.bubbleRadius||.85):1),radius);
+   rcSplat(p,Math.min(.8,Math.max(0,gas-.08)*.85+Math.max(0,shear-5)*.012)/(g.coastal?Math.max(.7,p.bubbleRadius||.85):1),radius,g.coastal);
   }
   // Keep the replacement local to liquid protruding above the ocean.
   // Cache the receiving ocean elevation by column.
@@ -8668,6 +8672,9 @@ function updateReconstruction(g,t){
    for(let z=0;z<RC_N;z++)for(let y=0;y<RC_N;y++)for(let x=0;x<RC_N;x++){const k=rcIndex(x,y,z);rcDensity[k]=y*RC_H>=seaAt(x*RC_H,z*RC_H)-.30?rcGPUData[k]:0;}
   }
   if(g.coastal)for(let z=0;z<RC_N;z++)for(let y=0;y<RC_N;y++)for(let x=0;x<RC_N;x++){if(coastalSolid(g,x*RC_H,y*RC_H,z*RC_H)){const k=rcIndex(x,y,z);rcDensity[k]=rcAir[k]=0;}}
+  // Mild spatial regularization of the 3D particle density before extraction.
+  if(g.coastal){const temp=g.interfaceScratch||(g.interfaceScratch=new Float32Array(RC_SIZE));temp.set(rcDensity);const n=RC_N;
+   for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const k=rcIndex(x,y,z);if(coastalSolid(g,x*RC_H,y*RC_H,z*RC_H))continue;rcDensity[k]=temp[k]*.76+(temp[k-1]+temp[k+1]+temp[k-n]+temp[k+n]+temp[k-n*n]+temp[k+n*n])*.04;}}
   const iso=.62;
   const bounds=rcKeepAttached(rcDensity,iso,seaAt,simTier===2?16:12);
   if(integrated){rcBuildHeight(rcDensity,sea,rcHeightTarget);rcTriangles=0;if(rcMesh)rcMesh.visible=false;return;}
@@ -9398,6 +9405,28 @@ function dispatchCoastalMix(g,dt,t){
   }).catch(e=>{coastalMixFault=String(e?.message||e);coastalMixGPU=null;console.warn('Coastal mixture GPU fallback',e);}).finally(()=>{coastalMixPending=false;});return true;
  }catch(e){if(scoped)d.popErrorScope().catch(()=>{});coastalMixFault=String(e?.message||e);coastalMixGPU=null;coastalMixPending=false;return false;}
 }
+// Bounded subgrid capillary cohesion and vorticity confinement on the FLIP patch.
+// Neighbor bins keep the work proportional to local particle count.
+function coastalInterfaceForces(g,dt){
+ const n=AP_N,h=AP_H,bins=g.interfaceBins||(g.interfaceBins=Array.from({length:AP_C},()=>[]));
+ const curl=g.interfaceCurl||(g.interfaceCurl=new Float32Array(AP_C)),ps=g.particles;
+ for(const b of bins)b.length=0;curl.fill(0);
+ const coord=v=>Math.max(0,Math.min(n-1,Math.floor(v/h)));
+ for(let i=0;i<ps.length;i++){const p=ps[i],k=apCell(coord(p.x),coord(p.y),coord(p.z));bins[k].push(i);const c=p.c;curl[k]+=Math.hypot(c[7]-c[5],c[2]-c[6],c[3]-c[1]);}
+ for(let k=0;k<AP_C;k++)curl[k]/=Math.max(1,bins[k].length);
+ const get=(i,j,k)=>curl[apCell(Math.max(0,Math.min(n-1,i)),Math.max(0,Math.min(n-1,j)),Math.max(0,Math.min(n-1,k)))];
+ for(let i=0;i<ps.length;i++){
+  const p=ps[i],ix=coord(p.x),iy=coord(p.y),iz=coord(p.z);
+  for(let z=Math.max(0,iz-2);z<=Math.min(n-1,iz+2);z++)for(let y=Math.max(0,iy-2);y<=Math.min(n-1,iy+2);y++)for(let x=Math.max(0,ix-2);x<=Math.min(n-1,ix+2);x++)for(const j of bins[apCell(x,y,z)]){
+   if(j<=i)continue;const q=ps[j],dx=q.x-p.x,dy=q.y-p.y,dz=q.z-p.z,d2=dx*dx+dy*dy+dz*dz;if(d2<.0025||d2>.25)continue;
+   const d=Math.sqrt(d2),force=Math.max(-.28,Math.min(.28,(d-.30)*1.2))*(1-d/.5)*dt/d;
+   p.v[0]+=dx*force;p.v[1]+=dy*force;p.v[2]+=dz*force;q.v[0]-=dx*force;q.v[1]-=dy*force;q.v[2]-=dz*force;
+  }
+  const gx=get(ix+1,iy,iz)-get(ix-1,iy,iz),gy=get(ix,iy+1,iz)-get(ix,iy-1,iz),gz=get(ix,iy,iz+1)-get(ix,iy,iz-1),len=Math.hypot(gx,gy,gz);
+  if(len>.02){const c=p.c,wx=c[7]-c[5],wy=c[2]-c[6],wz=c[3]-c[1],f=.055*dt/len;
+   p.v[0]+=Math.max(-.08,Math.min(.08,(gy*wz-gz*wy)*f));p.v[1]+=Math.max(-.08,Math.min(.08,(gz*wx-gx*wz)*f));p.v[2]+=Math.max(-.08,Math.min(.08,(gx*wy-gy*wx)*f));}
+ }
+}
 function advanceCoastalPhases(g,dt){
  const span=AP_N*AP_H,cellGas=g.phaseGas||(g.phaseGas=new Float32Array(AP_C)),cellCount=g.phaseCount||(g.phaseCount=new Float32Array(AP_C));
  cellGas.fill(0);cellCount.fill(0);
@@ -9467,7 +9496,7 @@ function updateAP(dt,t){
  if(apGrid.coastal&&!coastalMixGPU&&!coastalMixFault)initCoastalMixGPU();
  if(apClock<cadence)return;
  const elapsed=Math.min(.12,apClock);apClock=0;
- if(apGrid.coastal){refreshCoastalSolids(apGrid);for(const p of apGrid.particles)projectCoastalParticle(apGrid,p);}
+ if(apGrid.coastal){refreshCoastalSolids(apGrid);for(const p of apGrid.particles)projectCoastalParticle(apGrid,p);coastalInterfaceForces(apGrid,elapsed);}
  if(apGrid.coastal&&dispatchCoastalMix(apGrid,elapsed,t))return;
  if(apGPU&&!apGrid.coastal&&dispatchAPGPU(apGrid,elapsed,t))return;
  try{
@@ -11237,7 +11266,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.40.6 volumetric fallback: '+volumeMarchFault);
+ status('28.41.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11672,4 +11701,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.40.6 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.41.0 -->

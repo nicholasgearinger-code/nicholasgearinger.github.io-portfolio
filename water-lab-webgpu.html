@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.22.0 Optical pipeline audit and adaptive lighting</title>
+<title>Rift Water Lab · WebGPU 28.23.0 Unified reciprocal water optical composite</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.22.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.23.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,6 +368,7 @@ const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics'
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
+const unifiedOpticalComposite=!new URLSearchParams(location.search).has('oldOpticalComposite');
 const naturalSurfaceOptics=!new URLSearchParams(location.search).has('patternedSurface');
 const scaleAwareOptics=!new URLSearchParams(location.search).has('oldMicrofacet');
 const waveIlluminationEnabled=!new URLSearchParams(location.search).has('oldWaveLighting');
@@ -432,7 +433,7 @@ function updateColorProbe(t){
   if(!liveOpticsTest&&t-colorProbeLast<.25)return;
   if(liveOpticsTest)colorProbeReady=false;
   camera.updateMatrixWorld(true);
-  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?320:480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?(unifiedOpticalComposite?480:320):480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -519,7 +520,16 @@ function updateColorProbe(t){
        opticalNormal=cameraViewMatrix.mul(vec4(opticalWorldNormal,0)).xyz.normalize();
       }
       const cosine=opticalNormal.dot(positionView.negate().normalize()).abs().clamp(0,1);
-      const offset=opticalNormal.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
+      // Project the refracted view ray through the estimated water column.
+      const eyeRay=positionView.normalize();
+      const orientedNormal=opticalNormal.dot(eyeRay).greaterThan(0).select(opticalNormal.negate(),opticalNormal);
+      const ci=eyeRay.dot(orientedNormal).negate().clamp(0,1);
+      const eta=1/1.333;
+      const ct=float(1).sub(float(eta*eta).mul(float(1).sub(ci.mul(ci)))).max(0).sqrt();
+      const bent=eyeRay.mul(eta).add(orientedNormal.mul(ci.mul(eta).sub(ct))).normalize();
+      const rayDelta=bent.xy.div(bent.z.abs().max(.2)).sub(eyeRay.xy.div(eyeRay.z.abs().max(.2)));
+      const rayOffset=vec2(rayDelta.x,rayDelta.y.negate()).mul(path.div(path.add(surfaceZ)).mul(.34)).clamp(-.045,.045);
+      const offset=unifiedOpticalComposite?rayOffset:opticalNormal.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
       const candidate=screen.add(offset).clamp(.003,.997);
       const displacedRaw=texture(colorProbeTarget.depthTexture,candidate).r;
       const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
@@ -534,7 +544,7 @@ function updateColorProbe(t){
       const safeWeight=confidence.mul(distanceFade).mul(grazingFade);
       const refractedUV=depthSafeReconstruction?candidate:refinedLiveRadiance?screen.add(candidate.sub(screen).mul(confidence)):accepted.select(candidate,screen);
       const refractedZ=depthSafeReconstruction?sceneZ.add(displacedZ.sub(sceneZ).mul(safeWeight)):refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
-      const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(rayScale).min(80);
+      const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(unifiedOpticalComposite?float(1).div(bent.z.abs().max(.15)):rayScale).min(80);
       const trans=sharedSurfaceSigma.mul(opticalPath).negate().exp();
       const Vworld=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
       const sun=vec3(16,35,8).normalize();
@@ -568,7 +578,9 @@ function updateColorProbe(t){
       const displacedColor=texture(colorProbeTarget.texture,refractedUV).rgb;
       const transmittedColor=depthSafeReconstruction?captured.mul(float(1).sub(safeWeight)).add(displacedColor.mul(safeWeight)):displacedColor;
       const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
-      const fresnel=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
+      const rs=ci.sub(ct.mul(1.333)).div(ci.add(ct.mul(1.333)).max(.0001));
+      const rp=ci.mul(1.333).sub(ct).div(ci.mul(1.333).add(ct).max(.0001));
+      const fresnel=unifiedOpticalComposite?rs.mul(rs).add(rp.mul(rp)).mul(.5).clamp(0,1):float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
       // Approximate sky reflection until the shared reflection capture is connected.
       const reflectedRay=positionView.normalize().reflect(opticalNormal);
       const skyBlend=reflectedRay.y.abs().clamp(0,1);
@@ -617,7 +629,7 @@ function updateColorProbe(t){
        }
        reflectedSky=reflectedSky.mul(float(1).sub(weight)).add(reflection.mul(weight));
       }
-      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(faceVisibility));
+      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(unifiedOpticalComposite?float(1):faceVisibility));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
        const half=view.add(vec3(16,35,8).normalize()).normalize();
@@ -651,7 +663,7 @@ function updateColorProbe(t){
        }
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar).mul(waveVisibility));
       }
-      const coverage=depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
+      const coverage=unifiedOpticalComposite?soft(-.025,.045,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
       refractionProbeMaterial.depthTest=true;
@@ -1091,7 +1103,7 @@ function createOceanMaterial(options){
      const rsFine=cosI.mul(1.333).sub(cosT).div(cosI.mul(1.333).add(cosT).max(.0001));
      const rpFine=cosI.sub(cosT.mul(1.333)).div(cosI.add(cosT.mul(1.333)).max(.0001));
      const fresnelFine=rsFine.mul(rsFine).add(rpFine.mul(rpFine)).mul(.5).clamp(0,1);
-     const transmissionFine=float(1).sub(fresnelFine).mul(oceanTSL.smoothstep(0,.085,disc));
+     const transmissionFine=float(1).sub(fresnelFine).mul(unifiedOpticalComposite?disc.greaterThan(0).select(float(1),float(0)):oceanTSL.smoothstep(0,.085,disc));
      const skyRay=v.negate().mul(1.333).add(inwardFine.mul(cosI.mul(1.333).sub(cosT))).normalize();
      const sky=skyRay.y.max(0).pow(.48).mul(.62).add(skyRay.dot(sun).max(0).pow(14).mul(.38)).mul(transmissionFine);
      // Finite-width wave focusing: no cell boundaries or isolated sparkles.
@@ -1157,13 +1169,13 @@ function createOceanMaterial(options){
        interfaceLight=reflectedEnvironment.mul(reflectFine).add(refractedEnvironment.mul(visibility)).add(crestGlow);
       }
       const active=upward.mul(wet).mul(depthFade).mul(undersideLensControls.z).mul(undersideLensControls.w);
-      result.assign(blueBase.add(interfaceLight.mul(eyeTransmission).mul(active).mul(reciprocalWaveLight?1.05:.78)));
+      result.assign(blueBase.add(interfaceLight.mul(eyeTransmission).mul(active).mul(unifiedOpticalComposite?1:reciprocalWaveLight?1.05:.78)));
      }else result.assign(blueBase.add(oldLight.mul(.58).add(refined.mul(.85)).mul(upward).mul(wet).mul(depthFade).mul(undersideLensControls.z)).mul(undersideLensControls.w));
     }else result.assign(blueBase.add(spectral.mul(illumination).add(incoming).mul(upward).mul(wet).mul(depthFade).mul(undersideLensControls.z)).mul(undersideLensControls.w));
    });
    return result;
   })();
-  mat.emissiveNode=materialEmissive.add(reflected.mul(interfaceReflectance).mul(wet).mul(directionalUnderside?.45:1))
+  mat.emissiveNode=materialEmissive.add(reflected.mul(interfaceReflectance).mul(wet).mul(directionalUnderside?(unifiedOpticalComposite?.12:.45):1))
    .add(vec3(1,.96,.88).mul(glint)).add(directionalSky).add(vec3(1,.91,.76).mul(sunTrack)).add(legacyCrest).add(waveVolume).add(lensGlow);
   if(new URLSearchParams(location.search).has('transmissionProbe')){
    // Deliberately exaggerated diagnostic: remove every custom optical color
@@ -10786,7 +10798,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.22.0 volumetric fallback: '+volumeMarchFault);
+ status('28.23.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11221,4 +11233,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.22.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.23.0 -->

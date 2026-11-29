@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.30.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.31.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.30.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.31.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4875,6 +4875,7 @@ function createSeabed(){
 
 
 const oceanURLParams=new URLSearchParams(location.search);
+const gpuCrestReconstruction=!oceanURLParams.has('cpuCrests');
 const adaptiveOceanGeometry=!oceanURLParams.has('oldOceanGeometry');
 const gpuOceanEnabled=()=>!oceanURLParams.has('cpuOcean')&&!oceanURLParams.has('safe')&&(adaptiveOceanGeometry||oceanURLParams.has('gpuOceanTest'));
 let offshoreGPU=null,offshoreGPUFault='';
@@ -4898,6 +4899,8 @@ function setupOffshoreGPU(mat,geo){
   geo.setAttribute('offshoreBase',new THREE.BufferAttribute(nearBase.slice(),3));
   const origin=uniform(new THREE.Vector2()),controls=uniform(new THREE.Vector4()),extra=uniform(new THREE.Vector4()),rippleControl=uniform(0);
   const originalColor=mat.colorNode;
+  const crestGate=new Float32Array(count);geo.setAttribute('crestGate',new THREE.BufferAttribute(crestGate,1).setUsage(THREE.DynamicDrawUsage));
+  const crestPackets=Array.from({length:4},()=>[uniform(new THREE.Vector4()),uniform(new THREE.Vector4()),uniform(new THREE.Vector4())]);
   const fftSample=(x,z)=>{const v=texture(fftTex,vec2(x,z).div(96).add(1/128)).level(0);return v.r.mul(255*256).add(v.g.mul(255)).div(65535).mul(24).sub(12);};
   mat.positionNode=Fn(()=>{
    const pos=positionGeometry.toVar();
@@ -4940,9 +4943,40 @@ function setupOffshoreGPU(mat,geo){
     const n=vec3(sx.negate(),1,sz.negate()).normalize();normalLocal.assign(n);
 
    });
+   if(gpuCrestReconstruction){
+    const gate=attribute('crestGate','float');
+    If(gate.greaterThan(0),()=>{
+     const rest=attribute('offshoreBase','vec3');
+     const x=rest.x.add(origin.x),z=rest.z.add(origin.y);
+     for(const [a,b,c] of crestPackets){
+      If(a.w.greaterThan(0),()=>{
+       const X=x.sub(a.x),Z=z.sub(a.y),H=a.w,L=H.mul(1.8).max(1.25);
+       const u=X.mul(b.x).add(Z.mul(b.y)).div(L),side=X.mul(b.y).sub(Z.mul(b.x)).div(b.z.max(.001));
+       If(u.abs().lessThan(1).and(side.abs().lessThan(1)),()=>{
+        const span=float(1).sub(side.mul(side));
+        const age=a.z.add(side.mul(4.3).add(c.x).sin().mul(.075).add(side.mul(8.1).sub(c.x).sin().mul(.035)).mul(span)).max(0);
+        const smooth=v=>{const q=v.clamp(0,1);return q.mul(q).mul(float(3).sub(q.mul(2)));};
+        const env=float(1).sub(u.mul(u)).pow(2).mul(span.pow(2)).mul(smooth(age.div(.30))).mul(smooth(float(1).sub(age).div(.32)));
+        const root=side.mul(3.4).add(c.x).sin().mul(.055).sub(.16);
+        const bell=u.sub(root).div(.34).pow(2).negate().exp();
+        const flight=age.sub(.32).max(0).mul(b.w),speed=H.mul(9.81).sqrt(),spill=c.y;
+        const travel=H.mul(float(1.9).sub(spill.mul(.65))).min(speed.mul(float(.72).sub(spill.mul(.24))).mul(flight));
+        const tip=H.mul(.94).add(speed.mul(.48).mul(flight)).sub(flight.mul(flight).mul(4.905));
+        const roll=smooth(age.sub(.22).add(spill.mul(.08)).div(float(.30).sub(spill.mul(.09))));
+        const shoulder=H.mul(u.add(.36).pow(2).div(-.23).exp().mul(.82).add(.18));
+        const drop=H.mul(.38).mul(smooth(u.sub(root).div(.47))).mul(roll);
+        const support=c.z.greaterThan(.5).select(float(1),gate);
+        const forward=travel.add(H.mul(.88).mul(roll)).mul(bell).mul(env).mul(roll).mul(c.z.mul(.55).add(.75)).mul(float(1).sub(spill.mul(.38))).mul(c.w).mul(support);
+        const up=shoulder.mul(float(1).sub(roll.mul(.65).mul(bell))).add(roll.mul(tip.max(0)).mul(bell)).sub(drop).max(H.mul(-.12)).mul(env).mul(c.z.mul(.40).add(.52)).mul(c.w).mul(support);
+        pos.addAssign(vec3(b.x.mul(forward),up,b.y.mul(forward)));
+       });
+      });
+     }
+    });
+   }
    return pos;
   })();
-  offshoreGPU={origin,controls,extra,rippleControl,fftTex,mask,coastA,coastB,originalColor,cutoff,firstGPU:-1,lastFFT:-1,lastFFTObject:null,lastTint:-100,maskX:Infinity,maskZ:Infinity,gpuCount:0};
+  offshoreGPU={origin,controls,extra,rippleControl,fftTex,crestGate,crestPackets,mask,coastA,coastB,originalColor,cutoff,firstGPU:-1,lastFFT:-1,lastFFTObject:null,lastTint:-100,maskX:Infinity,maskZ:Infinity,gpuCount:0};
   mat.needsUpdate=true;
  }catch(e){offshoreGPUFault=String(e?.message||e);mat.positionNode=null;offshoreGPU=null;console.warn('Offshore GPU fallback',e);}
 }
@@ -4973,6 +5007,7 @@ function refreshOffshoreMask(g,cx,cz){
 function updateOffshoreGPU(t,cx,cz){
  const g=offshoreGPU;if(!g)return;
  refreshOffshoreMask(g,cx,cz);
+ if(gpuCrestReconstruction){for(let i=0;i<g.crestPackets.length;i++){const [a,b,c]=g.crestPackets[i],p=plungePool[i];if(!p){a.value.set(0,0,0,0);continue;}a.value.set(p.x,p.z,p.age/p.life,p.height);b.value.set(p.fx,p.fz,p.width*.5,p.life);c.value.set(p.shapePhase||0,naturalBreakers?(p.spill??0):0,p.coastal?1:0,p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*(naturalBreakers?5.5:4)):1);}}
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  g.origin.value.set(cx,cz);g.controls.value.set(t,waveHeight,crestAsymmetry,waveChop);g.rippleControl.value=windRipples;
  g.extra.value.set(1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0),crossingSwell,breakingMode==='advanced'&&breakingIntensity>.01?breakingIntensity:0,hasFFT?fftEnergy*waveHeight*fftMix:0);
@@ -5097,7 +5132,8 @@ const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
 // function. Native WebGPU FFT supplies a time-evolved spectral height
 // field with asynchronous, throttled CPU readback; analytic rolling
 // swell remains an automatic fallback when compute is not available.
-let meshPhaseFrame=null;
+let if(crestGate)nearGeometry.attributes.crestGate.needsUpdate=true;
+ meshPhaseFrame=null;
 function waveField(x,z,t,out=waveState,cachedCoast=null){
  let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0,orbitalX=0,orbitalZ=0,curvature=0,phaseSpeedSum=0,crestWeight=0;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
@@ -9494,6 +9530,8 @@ function animateWaves(t){
  const interfaceAttribute=nearGeometry.attributes.interfaceColumn,interfaceData=waterNearMaterial?.userData.unifiedInterface?interfaceAttribute?.array:null;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
+ const crestGate=gpuCrestReconstruction?offshoreGPU?.crestGate:null;if(crestGate)crestGate.fill(0);
+ const gpuFold=!!crestGate&&plungePool.length<=4;
  // Static coastal phase and bathymetry are independent of wave time.
  const meshData=nearGeometry.userData;
  const coastCache=meshData.coastCache||(meshData.coastCache=new Array(arr.length/3));
@@ -9562,6 +9600,8 @@ function animateWaves(t){
   arr[i+1]=waterY;
   if(liquidLift>.002)crestVertices++;
   const folded=plungePool.length&&deformConnectedCrest(x,z,arr,i,fade);if(folded)crestVertices++;
+  // Keep collision-corrected CPU positions near the hull and coast. GPU reconstructs only safe offshore crests.
+  if(gpuFold&&folded&&wave.shoreDistance>70&&Math.hypot(px,pz)>4){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;crestGate[i/3]=fade;}
   const clipped=hullClipSurface(arr,i,bx,bz);if(clipped)hullClipCount++;
   deformationWeights[i/3]=Math.min(1,Math.max(folded?.85:0,clipped?.65:0,Math.abs(liquidLift)*8));
   // Local crest highlights follow the same pressure field; no fake
@@ -10855,7 +10895,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.30.0 volumetric fallback: '+volumeMarchFault);
+ status('28.31.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11290,4 +11330,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.30.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.31.0 -->

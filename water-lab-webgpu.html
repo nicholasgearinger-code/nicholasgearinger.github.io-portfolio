@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.35.2 Coastal optical continuity and restrained foam</title>
+<title>Rift Water Lab · WebGPU 28.36.0 Extended wet-dry swash and backwash</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.35.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.36.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4452,7 +4452,7 @@ function createIslandLandmass(){
 
 // Local finite-volume shallow-water strips. Each cell carries water depth
 // and cross-shore momentum; bed slope, friction and dry cells affect flux.
-const SHORE_CELLS=72,SHORE_COLUMNS=96,SHORE_DZ=.25,SHORE_INNER=10.18;
+const SHORE_CELLS=92,SHORE_COLUMNS=96,SHORE_DZ=.25,SHORE_INNER=5.18;
 let shoreHydro=null;
 function initShoreHydro(){
  const n=SHORE_CELLS*SHORE_COLUMNS;
@@ -4465,7 +4465,8 @@ function initShoreHydro(){
    // Join the wet/dry beach to the submerged shelf without a bed step.
    if(z>coast+20.18){
     const f=Math.min(1,(z-coast-20.18)/1.5);
-    bed[k]*=f*f*(3-2*f);
+    const blend=f*f*(3-2*f);
+    bed[k]=.025*(1-blend)+bed[k]*blend;
    }
    h[k]=Math.max(0,-bed[k]);
   }
@@ -4496,8 +4497,8 @@ function stepShoreHydro(t){
   // Sample incoming swell outside the heavily attenuated surf zone.
   const boundary=coast+SHORE_INNER+SHORE_CELLS*SHORE_DZ;
   const incoming=waveField(x,boundary+18,t,{}),d=Math.max(.18,-a.bed[c*N+N-1]);
-  const gain=Math.min(2.4,Math.pow(3.5/d,.25)*1.5);
-  const eta=Math.max(-Math.min(.24,d*.65),Math.min(.62,incoming.height*gain));
+  const gain=Math.min(2.6,Math.pow(3.5/d,.25)*1.7);
+  const eta=Math.max(-Math.min(.24,d*.65),Math.min(.82,incoming.height*gain));
   a.forcing[c]=eta;
   a.incident[c]=-eta*Math.sqrt(9.81/d);
 
@@ -4543,17 +4544,21 @@ function stepShoreHydro(t){
     const opposing=j>0&&a.q[k-1]>.002&&vel<0?Math.min(.6,a.q[k-1]/Math.max(.02,a.h[k-1])*.5):0;
     const onset=Math.min(1,breaking+opposing*Math.min(1,frontGradient*3));
 
-    const adv=Math.min(.8,Math.abs(vel)*dt/SHORE_DZ);
-    const upstream=base+Math.max(0,Math.min(N-1,j+(vel<0?1:-1)));
-    a.nextBreaker[k]=Math.min(1,(a.breaker[k]*(1-adv)+a.breaker[upstream]*adv)*Math.exp(-dt*.8)+onset*dt*4);
+    const leftIn=j>0?Math.max(0,a.fh[j]):0,rightIn=j<N-1?Math.max(0,-a.fh[j+1]):0;
+    const outgoingFlux=Math.max(0,-a.fh[j])+Math.max(0,a.fh[j+1]);
+    const retained=Math.max(0,h-outgoingFlux*dt/SHORE_DZ);
+    const leftCell=base+Math.max(0,j-1),rightCell=base+Math.min(N-1,j+1);
+    const transport=field=>(field[k]*retained+(field[leftCell]*leftIn+field[rightCell]*rightIn)*dt/SHORE_DZ)/Math.max(.002,nh);
+    a.nextBreaker[k]=nh<.002?0:Math.min(1,transport(a.breaker)*Math.exp(-dt*(.65+.10/Math.max(.03,nh)))+onset*dt*3.2);
     // Entrained gas is carried independently of the surface foam film.
     // Rapidly collapsing bores generate bubbles; buoyancy and drainage
     // return them to the interface over a depth-dependent time scale.
-    const gas=(a.air[k]*(1-adv)+a.air[upstream]*adv);
+    const gas=Math.max(0,Math.min(1,transport(a.air)));
     a.nextAir[k]=nh<.003?0:Math.min(1,gas*Math.exp(-dt*(.55+.22/Math.max(.06,nh)))+onset*dt*2.8);
     a.nextBreaker[k]=Math.min(1,a.nextBreaker[k]+gas*dt*.45);
-    q*=Math.exp(-dt*(.32+1.15/(1+32*nh)+2.6*onset));
-    if(nh<.0008)q=0;else{const cap=Math.min(2.8,1.65*Math.sqrt(9.81*Math.max(.025,nh)));q=Math.max(-cap*nh,Math.min(cap*nh,q));}
+    // Thin swash retains momentum until gravity reverses the flow; breaking dissipates only the collapsing bore.
+    q*=Math.exp(-dt*(.22+.70/(1+40*nh)+1.7*onset));
+    if(nh<.0008)q=0;else{const cap=Math.min(2.8,Math.max(.65,2.0*Math.sqrt(9.81*Math.max(.025,nh))));q=Math.max(-cap*nh,Math.min(cap*nh,q));}
     a.nextH[k]=nh;a.nextQ[k]=q;a.nextP[k]=a.p[k];
    }
   }
@@ -5041,8 +5046,8 @@ function unifiedCoastalGeometry(cx,cz){
  for(let d=step;d<1800;d*=1.43){xs.unshift(-65-d);xs.push(65+d);}
  xs.unshift(-2200);xs.push(2200);
  const cross=detailIndex===0?.38:detailIndex===1?.30:.22;
- for(let z=15;z<31;z+=cross)zs.push(z);zs.push(31);
- for(let d=cross;d<2200;d*=1.43){zs.unshift(15-d);zs.push(31+d);}
+ for(let z=5;z<31;z+=cross)zs.push(z);zs.push(31);
+ for(let d=cross;d<2200;d*=1.43){zs.unshift(5-d);zs.push(31+d);}
  zs.unshift(-2600);zs.push(2600);
  const nx=xs.length;
  for(const off of zs)for(const x of xs){
@@ -7784,7 +7789,7 @@ function updateCoastalBreakers(a,t){
  let best=null,score=.020;
  for(let c=1;c<SHORE_COLUMNS-1;c+=2){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
-  for(let j=25;j<SHORE_CELLS-2;j++){ 
+  for(let j=Math.max(1,Math.floor((16.43-SHORE_INNER)/SHORE_DZ));j<SHORE_CELLS-2;j++){ 
    const k=c*SHORE_CELLS+j,h=a.h[k],z=coast+SHORE_INNER+(j+.5)*SHORE_DZ;
    if(h<.055||a.solid[k]||Math.hypot(x-actor.position.x,z-actor.position.z)>28)continue;
    const u=-a.q[k]/Math.max(.015,h),eta=h+a.bed[k];
@@ -10941,7 +10946,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.35.2 volumetric fallback: '+volumeMarchFault);
+ status('28.36.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11376,4 +11381,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.35.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.36.0 -->

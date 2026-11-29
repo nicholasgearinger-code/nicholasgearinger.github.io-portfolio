@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.37.4 Smooth continuous coastal crest reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.38.0 Continuous bore reconstruction and progressive breaking</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.37.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.38.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4632,8 +4632,17 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  const e=Math.max(0,edge);
  out.weight=e*e*(3-2*e)*wet;
  out.depth=depth;
- out.height=near+(far-near)*g;
- out.sz=(far-near)/SHORE_DZ;
+ // Monotone cubic reconstruction of the free surface across the shore.
+ // Shared endpoint derivatives remove the piecewise-linear crease at cell boundaries.
+ const jm=Math.max(0,j-1),jp=Math.min(N-1,j1+1);
+ const level=jj=>{const a0=c*N+jj,a1=c1*N+jj;return (a.h[a0]+a.bed[a0])*(1-f)+(a.h[a1]+a.bed[a1])*f;};
+ const delta=far-near,prev=near-level(jm),next=level(jp)-far;
+ const tangent=(a,b)=>a*b>0?2*a*b/(a+b):0;
+ const m0=tangent(prev,delta),m1=tangent(delta,next),g2=g*g,g3=g2*g;
+ out.height=near+(3*g2-2*g3)*delta+(g3-2*g2+g)*m0+(g3-g2)*m1;
+ out.sz=((6*g-6*g2)*delta+(3*g2-4*g+1)*m0+(3*g2-2*g)*m1)/SHORE_DZ;
+ // On dry sand retain the conservative depth instead of interpolating a fictitious water surface.
+ if(depth>.015&&a.bed[k]<0&&a.bed[m]<0&&a.bed[l]<0&&a.bed[n]<0){out.depth=Math.max(0,depth+out.height-(near+delta*g));}
  out.sx=((h1-h0)*(1-g)+(h3-h2)*g)*(SHORE_COLUMNS-1)/130-out.sz*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
  out.foam=foam*wet;out.air=mix4(a.air)*wet;
  out.vx=mix4(a.p)/Math.max(.015,depth);
@@ -7680,7 +7689,7 @@ function crestFold(along,side,p,out){
  if(Math.abs(along)>=L||Math.abs(side)>=half)return false;
  const u=along/L,s=side/half,span=1-s*s;
  const smooth=v=>{v=Math.max(0,Math.min(1,v));return v*v*(3-2*v);};
- const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0))+(turbulentCrests?.022*Math.sin(s*13.7+a*4.2+(p.shapePhase||0)):0))*span;
+ const phaseOffset=p.coastal?(.12*s+.035*Math.sin(s*3+(p.shapePhase||0)))*span:(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0))+(turbulentCrests?.022*Math.sin(s*13.7+a*4.2+(p.shapePhase||0)):0))*span;
  const localAge=Math.max(0,a+phaseOffset),rise=smooth(localAge/.30),fall=smooth((1-localAge)/.32);
  const spill=naturalBreakers?(p.spill??0):0;
  const envelope=(1-u*u)**2*(p.coastal?span**1.35:span*span)*rise*fall;
@@ -7801,12 +7810,27 @@ function updateCoastalBreakers(a,t){
    if(u<.12||steep<.015||instability<.05)continue;
    const energy=Math.max(a.breaker[k]*.55,steep)*u*Math.sqrt(h)*instability*(.65+.35*Math.min(2,froude));
    if(energy<=score||plungePool.some(p=>Math.hypot(p.x-x,p.z-z)<3.2))continue;
-   score=energy;best={x,z,h,u,eta};
+   score=energy;best={x,z,h,u,eta,c,j};
   }
  }
  if(!best)return;
- const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1),inv=1/Math.hypot(1,slope);
- plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:Math.max(1.05,Math.min(1.65,1.05+best.h*.65)),height:Math.max(.11,Math.min(.72,best.h*.90,Math.max(.12,best.eta)*1.35)),width:Math.min(8,3.2+best.h*6+best.u*.75),shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
+ // Trace the same incoming bore across adjacent columns rather than assigning a fixed isolated crest width.
+ let left=0,right=0,tilt=0;
+ for(const dir of [-1,1])for(let dc=1;dc<=4;dc++){
+  const c=best.c+dir*dc;if(c<0||c>=SHORE_COLUMNS)break;
+  let found=-1,peak=0;
+  for(let dj=-4;dj<=4;dj++){const j=best.j+dj;if(j<1||j>=SHORE_CELLS-1)continue;const k=c*SHORE_CELLS+j;
+   if(a.solid[k]||a.h[k]<.04)continue;
+   const gradient=Math.max(0,(a.h[k]+a.bed[k]-a.h[k-1]-a.bed[k-1])/SHORE_DZ);
+   const strength=gradient*Math.max(0,-a.q[k]/Math.max(.015,a.h[k]));
+   if(strength>peak){peak=strength;found=dj;}}
+  if(found===-1&&peak===0||peak<.012)break;
+  if(dir<0)left=dc;else right=dc;
+  tilt+=dir*found*SHORE_DZ/(dc*130/(SHORE_COLUMNS-1));
+ }
+ const width=Math.max(3.2,Math.min(9,(left+right+1)*130/(SHORE_COLUMNS-1)));
+ const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1)+Math.max(-.25,Math.min(.25,tilt/Math.max(1,left+right))),inv=1/Math.hypot(1,slope);
+ plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:Math.max(1.05,Math.min(1.65,1.05+best.h*.65)),height:Math.max(.11,Math.min(.72,best.h*.90,Math.max(.12,best.eta)*1.35)),width,shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
 }
 // Compact 3D coastal reconstruction: a two-sided parametric liquid
 // sheet can fold back over itself, unlike the shallow-water heightfield.
@@ -10997,7 +11021,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.37.4 volumetric fallback: '+volumeMarchFault);
+ status('28.38.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11432,4 +11456,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.37.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.38.0 -->

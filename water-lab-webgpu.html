@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.41.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.41.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7939,7 +7939,7 @@ function makeCoastalLip(){
 function seedCoastalAir(p,x,y,z,energy){
  if(coastalAir.length>=SHORE_AIR_MAX)return;
  const seed=++coastalAirSeed,r=bubbleHash(seed+31);
- coastalAir.push({x,y,z,vx:p.fx*(p.speed*.55+r*.35),vy:.12+r*.55,vz:p.fz*(p.speed*.55+r*.35),mass:Math.max(.05,energy),radius:.035+.095*r,age:0,life:1.2+2*r,seed});
+ coastalAir.push({x,y,z,vx:p.fx*(p.speed*.55+r*.35),vy:.12+r*.55,vz:p.fz*(p.speed*.55+r*.35),mass:Math.max(.05,energy),radius:.012+.032*r,age:0,life:1.2+2*r,seed});
 }
 // Local 3D Eulerian aerated-flow patch, coupled to the wet/dry solver.
 // Explicit xyz velocities, pressure projection and semi-Lagrangian gas transport.
@@ -8203,7 +8203,7 @@ function updateCoastalReconstruction(dt,t){
   if(p.y<nextSurface){p.y=nextSurface+.004;p.vy=0;}
   const life=Math.max(0,1-p.age/p.life),r=p.radius*Math.sqrt(life*p.mass),film=Math.min(1,landing.depth/.16);
   if(r<.009)continue;
-  const thickness=Math.max(.002,r*(.045+.12*film));
+  const thickness=Math.max(.001,r*(.035+.07*film));
   coastalAirObject.position.set(p.x,Math.max(nextGround+thickness*.55,p.y),p.z);
   coastalAirObject.scale.set(r*(1.2+.4*(1-film)),thickness,r*(.85+.5*(1-film)));
   coastalAirObject.rotation.y=Math.atan2(p.vx,p.vz);coastalAirObject.updateMatrix();
@@ -8649,7 +8649,7 @@ function updateReconstruction(g,t){
  if(rcFault||new URLSearchParams(location.search).has('noReconstruct'))return;
  if(rcOwner===g&&t-rcLast<(g.coastal?(simTier===2?.20:.12):(simTier===2?.22:.13)))return;
  try{
-  const integrated=rcIntegrated&&!g.coastal;
+  const integrated=rcIntegrated&&(!g.coastal||!new URLSearchParams(location.search).has('coastalMeshFluid'));
   if(!integrated&&!rcMesh)rcCreate();rcOwner=g;rcLast=t;
   if(rcHeightOwner!==g){rcHeightOwner=g;rcHeight.fill(0);rcHeightTarget.fill(0);}
   rcDensity.fill(0);rcAir.fill(0);
@@ -8682,7 +8682,7 @@ function updateReconstruction(g,t){
    for(let z=1;z<n-1;z++)for(let y=1;y<n-1;y++)for(let x=1;x<n-1;x++){const k=rcIndex(x,y,z);if(coastalSolid(g,x*RC_H,y*RC_H,z*RC_H))continue;rcDensity[k]=temp[k]*.76+(temp[k-1]+temp[k+1]+temp[k-n]+temp[k+n]+temp[k-n*n]+temp[k+n*n])*.04;}}
   const iso=.62;
   const bounds=rcKeepAttached(rcDensity,iso,seaAt,simTier===2?16:12);
-  if(integrated){rcBuildHeight(rcDensity,sea,rcHeightTarget);rcTriangles=0;if(rcMesh)rcMesh.visible=false;return;}
+  if(integrated){rcBuildHeight(rcDensity,sea,rcHeightTarget);if(g.coastal)for(let i=0;i<rcHeightTarget.length;i++)rcHeightTarget[i]=Math.min(.12,rcHeightTarget[i]*.35);rcTriangles=0;if(rcMesh)rcMesh.visible=false;return;}
   rcHeightTarget.fill(0);
   const geo=rcMesh.geometry,pos=geo.attributes.position.array,norm=geo.attributes.normal.array,col=geo.attributes.color.array;
   if(!bounds){rcMesh.visible=false;rcTriangles=0;geo.setDrawRange(0,0);return;}
@@ -8722,7 +8722,7 @@ const hullAPFlow={};
 
 // Keep the coarse hull isosurface opt-in until a sheet-aware reconstruction
 // can represent thin liquid without spherical kernel artifacts.
-const hullVolumeEnabled=!new URLSearchParams(location.search).has('noHullVolume');
+const hullVolumeEnabled=new URLSearchParams(location.search).has('hullVolume')&&!new URLSearchParams(location.search).has('noHullVolume');
 const hullAnisotropicCode="\nstruct P {pos:vec4f,vel:vec4f,c0:vec4f,c1:vec4f,c2:vec4f}\nstruct Cfg {count:u32,radius:f32,pad0:f32,pad1:f32}\n@group(0) @binding(0) var<uniform> cfg:Cfg;\n@group(0) @binding(1) var<storage,read> particles:array<P>;\n@group(0) @binding(2) var<storage,read> tags:array<u32>;\n@group(0) @binding(3) var<storage,read_write> density:array<atomic<u32>>;\nfn unit(v:vec3f,f:vec3f)->vec3f{if(dot(v,v)<.000001){return f;}return normalize(v);}\n@compute @workgroup_size(64) fn clear(@builtin(global_invocation_id) id:vec3u){if(id.x<15625u){atomicStore(&density[id.x],0u);}}\n@compute @workgroup_size(64) fn splat(@builtin(global_invocation_id) id:vec3u){\n if(id.x>=cfg.count||tags[id.x]==0u){return;}\n let p=particles[id.x];var mean=vec3f(0);var weight=0.;var neighbors=0u;\n for(var j=0u;j<cfg.count;j++){if(j==id.x){continue;}let d=particles[j].pos.xyz-p.pos.xyz;let r=dot(d,d)/.49;if(r>=1.){continue;}let w=(1.-r)*(1.-r);mean+=w*d;weight+=w;neighbors++;}\n if(neighbors<3u||weight<.12){return;}mean/=weight;\n var xx=0.;var xy=0.;var xz=0.;var yy=0.;var yz=0.;var zz=0.;\n for(var j=0u;j<cfg.count;j++){if(j==id.x){continue;}let d=particles[j].pos.xyz-p.pos.xyz;let r=dot(d,d)/.49;if(r>=1.){continue;}let w=(1.-r)*(1.-r);let v=d-mean;xx+=w*v.x*v.x;xy+=w*v.x*v.y;xz+=w*v.x*v.z;yy+=w*v.y*v.y;yz+=w*v.y*v.z;zz+=w*v.z*v.z;}\n let m=mat3x3f(vec3f(xx,xy,xz),vec3f(xy,yy,yz),vec3f(xz,yz,zz))*(1./weight);\n var e=unit(p.vel.xyz+vec3f(.13,.07,.19),vec3f(1,0,0));\n for(var k=0;k<7;k++){e=unit(m*e,e);}\n let l0=max(0.,dot(e,m*e));var v=unit(cross(e,select(vec3f(0,1,0),vec3f(1,0,0),abs(e.y)>.8)),vec3f(0,0,1));\n for(var k=0;k<7;k++){let q=m*v;v=unit(q-e*dot(q,e),v);}\n let n=unit(cross(e,v),vec3f(0,1,0));v=unit(cross(n,e),v);\n let l1=max(0.,dot(v,m*v));let l2=max(0.,dot(n,m*n));let scale=max(.004,l0);\n let a=cfg.radius*1.30;let b=cfg.radius*clamp(sqrt((l1+.003)/(scale+.003)),.52,1.12);let c=cfg.radius*clamp(sqrt((l2+.002)/(scale+.003)),.40,.80);\n let center=p.pos.xyz+mean*.22;let h=5.6/24.;let base=vec3i(floor(center/h));let reach=i32(ceil(a/h))+1;\n for(var z=-reach;z<=reach;z++){for(var y=-reach;y<=reach;y++){for(var x=-reach;x<=reach;x++){\n let q=base+vec3i(x,y,z);if(any(q<vec3i(1))||any(q>vec3i(23))){continue;}\n let d=vec3f(q)*h-center;let qv=vec3f(dot(d,e)/a,dot(d,v)/b,dot(d,n)/c);let d2=dot(qv,qv);\n if(d2<1.){let w=(1.-d2)*(1.-d2);atomicAdd(&density[u32((q.z*25+q.y)*25+q.x)],u32(round(w*65536.)));}\n }}}\n}";
 
 function hullAnisotropicSplat(particles,field,radius){
@@ -9950,7 +9950,7 @@ function animateWaves(t){
    const aeration=Math.min(.88,(bore.foam*.65+bore.air*.28)*bore.weight*foamStrength);
    film[i/3]=Math.min(1,opacity+(1-opacity)*aeration);
   }
-  let waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight);
+  let waterY=wave.height+(bore.height-wave.height)*bore.weight+(disturbance+liquidLift)*coastalGain*(1-bore.weight)+(rcHeightOwner?.coastal?liquidLift*bore.weight:0);
   // The wet/dry intersection belongs to the single ocean surface.
   if(beach){
    // Terrain intersection follows the actual wet/dry depth. Keep dry
@@ -11281,7 +11281,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.41.2 volumetric fallback: '+volumeMarchFault);
+ status('28.41.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11716,4 +11716,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.41.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.41.3 -->

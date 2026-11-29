@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.0 Adaptive spectral volume transport</title>
+<title>Rift Water Lab · WebGPU 28.20.1 Higher-order spectral scattering</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10182,7 +10182,8 @@ function setScreenShadowState(enabled){
 // No additional scene render: the existing beauty pass supplies geometry depth.
 const volumeMarchEnabled=!new URLSearchParams(location.search).has('noVolumeMarch');
 const adaptiveSpectralVolume=!new URLSearchParams(location.search).has('oldVolumeTransport');
-let volumeSpectralSigma=null,volumeWaterline=null;
+const multipleVolumeScatter=!new URLSearchParams(location.search).has('singleVolumeScatter');
+let volumeSpectralSigma=null,volumeWaterline=null,volumeScatterCoefficient=null;
 let volumeMarchControls=null,volumeMarchCamera=null,volumeMarchProjection=null,volumeMarchSteps=null,volumeMarchLightDirection=null;
 let volumeMarchActive=false,volumeMarchFault='',volumeMarchBase=null;
 function buildVolumeMarch(composed,sceneDepth){
@@ -10194,6 +10195,7 @@ function buildVolumeMarch(composed,sceneDepth){
  volumeMarchProjection=uniform(new THREE.Matrix4());
  volumeMarchSteps=uniform(16,'int');
  volumeSpectralSigma=uniform(new THREE.Vector3(.12,.06,.035));
+ volumeScatterCoefficient=uniform(.018);
  volumeWaterline=uniform(0);
  if(bubbleVolumeEnabled){
   bubbleVolumeAtlas=new THREE.DataTexture(new Uint8Array(FOAM_PLANE*FOAM_LAYERS*4),FOAM_GRID,FOAM_GRID*FOAM_LAYERS,THREE.RGBAFormat);
@@ -10280,10 +10282,28 @@ function buildVolumeMarch(composed,sceneDepth){
    // Second-order scattering surrogate: broad local irradiance redistributed
    // into a nearly isotropic lobe, including a bounded fill behind blockers.
    const scatterProbability=float(1).sub(depth.div(controls.z).add(distance.mul(.35)).mul(-.065).exp());
-   const indirect=field.diffuse.mul(scatterProbability).mul(indirectScatterNode)
-    .mul(float(.32).add(visibility.mul(.35))).mul(transport).mul(.28);
-   accumulated.addAssign(vec3(.72,.96,1).mul(spectral).mul(energy)
-    .add(vec3(.38,.78,.89).mul(spectral).mul(indirect)));
+   if(multipleVolumeScatter&&adaptiveSpectralVolume){
+    // Approximate successive scattering orders using a finite local escape path.
+    // Spectral single-scattering albedo bounds the energy surviving each order.
+    const albedo=vec3(volumeScatterCoefficient).div(sigma).clamp(0,.95);
+    const residence=depth.mul(.65).add(1.5).min(12);
+    const interaction=vec3(1).sub(sigma.mul(residence).negate().exp());
+    const retain=albedo.mul(interaction).mul(.68).clamp(0,.72);
+    const order2=retain.mul(retain),order3=order2.mul(retain),order4=order3.mul(retain);
+    // Progressively isotropic phase; broad irradiance rather than sharp caustic peaks.
+    const phase2=phase.mul(.30).add(.70),phase3=phase.mul(.10).add(.90);
+    const higher=order2.mul(phase2).add(order3.mul(phase3)).add(order4);
+    const fill=field.diffuse.mul(float(.24).add(visibility.mul(.76))).mul(indirectScatterNode.clamp(0,1.5));
+    const diffuse=vec3(.72,.96,1).mul(spectral).mul(higher).mul(fill).mul(transport).mul(.85);
+    const direct=vec3(.72,.96,1).mul(spectral).mul(energy).mul(albedo);
+    // Preserve the established first-order brightness while adding bounded diffuse energy.
+    accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(diffuse));
+   }else{
+    const indirect=field.diffuse.mul(scatterProbability).mul(indirectScatterNode)
+     .mul(float(.32).add(visibility.mul(.35))).mul(transport).mul(.28);
+    accumulated.addAssign(vec3(.72,.96,1).mul(spectral).mul(energy)
+     .add(vec3(.38,.78,.89).mul(spectral).mul(indirect)));
+   }
   });
   });
   return vec4(accumulated.clamp(0,.48).mul(bubbleTransmission).add(bubbleRadiance),bubbleTransmission);
@@ -10299,6 +10319,7 @@ function updateVolumeMarch(){
  volumeMarchControls.value.set(strength,(.045+.035*Math.max(0,depthAbsorption)+.025*underwaterScatter)/clarity,clarity,Math.max(0,depthAbsorption));
  volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?12:18;
  if(volumeSpectralSigma)volumeSpectralSigma.value.set(...sharedTransportSigma());
+ if(volumeScatterCoefficient)volumeScatterCoefficient.value=(atmospherePreset==='coastal'?.055:.018)/clarity;
  if(volumeWaterline)volumeWaterline.value=adaptiveSpectralVolume?sampleFinalWaterSurface(camera.position.x,camera.position.z,clockTime):0;
  // Sample the local surface gradient once, then steer underwater light with Snell-like bending.
  if(volumeMarchLightDirection){
@@ -10315,7 +10336,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.0 volumetric fallback: '+volumeMarchFault);
+ status('28.20.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10747,4 +10768,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.1 -->

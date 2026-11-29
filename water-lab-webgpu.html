@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.39.1 Multiscale bubble film and coastal foam optics</title>
+<title>Rift Water Lab · WebGPU 28.39.2 Density dependent volumetric whitewater lighting</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.39.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.39.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7397,12 +7397,14 @@ function integrateWhitewater(layers,film,cosine,sunVisibility,strength,out){
  for(let k=0;k<6;k++){
   const gas=Math.max(0,Math.min(.85,((layers[k]||0)-.055)*1.15));
   const depth=(k+.5)*.30;
-  const extinction=(gas*3.8+(k===0?Math.max(0,film)*1.5:0))*.30*Math.max(0,strength);
+  // Effective bubble radius proxy: near-surface fragmentation produces smaller bubbles.
+  const radius=.65+.35*Math.min(1,k/4)+.22*gas;
+  const extinction=(gas*3.8/radius+(k===0?Math.max(0,film)*1.5:0))*.30*Math.max(0,strength);
   const slice=1-Math.exp(-extinction/mu);
   const scatterAlbedo=.94;
   // Direct illumination is attenuated inside the bubble column.
   const direct=sunTrans*Math.exp(-extinction*.55)*illumination;
-  const diffuse=.33+.30*(1-sunTrans)*illumination;
+  const diffuse=.29+.39*(1-sunTrans)*illumination;
   const light=(direct*.67+diffuse)*scatterAlbedo;
   const w=trans*slice*light;
   red+=w*Math.exp(-depth*.24);green+=w*Math.exp(-depth*.075);blue+=w*Math.exp(-depth*.035);
@@ -7413,7 +7415,7 @@ function integrateWhitewater(layers,film,cosine,sunVisibility,strength,out){
 }
 const whitewaterLayers=new Float32Array(6),whitewaterResult={};
 
-const wwGPUCode="struct Config {cosine:f32, strength:f32, pad0:f32,pad1:f32}\n@group(0) @binding(0) var<uniform> cfg:Config;\n@group(0) @binding(1) var<storage,read> air:array<f32>;\n@group(0) @binding(2) var<storage,read_write> optical:array<vec4f>;\n@compute @workgroup_size(64) fn integrate(@builtin(global_invocation_id) id:vec3u){\n let i=id.x;if(i>=4096u){return;}\n var tr=1.;var sunlight=1.;var radiance=vec3f(0);\n for(var k=0u;k<6u;k++){\n  let gas=clamp((air[k*4096u+i]-.055)*1.15,0.,.85);\n  let depth=(f32(k)+.5)*.30;\n  let ext=gas*3.8*.30*cfg.strength;\n  let slice=1.-exp(-ext/max(.45,cfg.cosine));\n  let direct=sunlight*exp(-ext*.55);\n  let diffuse=.33+.30*(1.-sunlight);\n  radiance+=tr*slice*(direct*.67+diffuse)*.94*exp(-depth*vec3f(.24,.075,.035));\n  tr*=1.-slice;sunlight*=exp(-ext/.891);\n }\n optical[i]=vec4f(radiance,1.-tr);\n}";
+const wwGPUCode="struct Config {cosine:f32, strength:f32, pad0:f32,pad1:f32}\n@group(0) @binding(0) var<uniform> cfg:Config;\n@group(0) @binding(1) var<storage,read> air:array<f32>;\n@group(0) @binding(2) var<storage,read_write> optical:array<vec4f>;\n@compute @workgroup_size(64) fn integrate(@builtin(global_invocation_id) id:vec3u){\n let i=id.x;if(i>=4096u){return;}\n var tr=1.;var sunlight=1.;var radiance=vec3f(0);\n for(var k=0u;k<6u;k++){\n  let gas=clamp((air[k*4096u+i]-.055)*1.15,0.,.85);\n  let depth=(f32(k)+.5)*.30;\n  let radius=.65+.35*min(1.,f32(k)/4.)+.22*gas;\n  let ext=gas*3.8/radius*.30*cfg.strength;\n  let slice=1.-exp(-ext/max(.45,cfg.cosine));\n  let direct=sunlight*exp(-ext*.55);\n  let diffuse=.29+.39*(1.-sunlight);\n  radiance+=tr*slice*(direct*.67+diffuse)*.94*exp(-depth*vec3f(.24,.075,.035));\n  tr*=1.-slice;sunlight*=exp(-ext/.891);\n }\n optical[i]=vec4f(radiance,1.-tr);\n}";
 let wwGPU=null,wwGPUStarting=false,wwGPUFault='',wwGPUFrames=0,wwGPUCache=null,wwGPULast=-100,wwGPUEpoch=0;
 async function initWWGPU(){
  if(wwGPU||wwGPUStarting||wwGPUFault||!fluid3?.d||!whitewaterVolumeEnabled||new URLSearchParams(location.search).has('cpuWhitewater'))return;
@@ -7537,12 +7539,21 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(microCells).clamp(.025,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(smoothstep(.42,.85,packed)));
    const opticalGas=unifiedWhitewaterSurface?gas.mul(.6).add(subsurface.mul(1.25)).add(entrainment.mul(.45)):gas;
-   const volume=float(1).sub(opticalGas.mul(volumetricWhitewater?-3.4:-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
+   const radius=float(.94).sub(fresh.mul(.24)).sub(shear.mul(.13)).add(thickness.mul(.18)).clamp(.55,1.2);
+   const tau=opticalGas.div(radius).mul(volumetricWhitewater?3.4:2.2).mul(foamShaderControls.x);
+   const volume=float(1).sub(tau.negate().exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
+   // Approximate direct-light optical path through neighboring aeration.
+   const sunUV=uv.add(vec2(16,8).div(35).mul(.52).div(FOAM_STEP*FOAM_GRID)).clamp(.001,.999);
+   const neighbor=texture(foamShaderFields[3],sunUV);
+   const shadowTau=tau.mul(.34).add(neighbor.b.mul(.75)).add(neighbor.a.mul(.28));
+   const directLight=shadowTau.negate().exp();
+   const diffuseLight=float(1).sub(directLight).mul(.45).add(.33);
+   const internalLight=directLight.mul(.67).add(diffuseLight).clamp(.65,1);
    const core=packed.mul(.65).add(opticalGas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
    const porous=fragment.mul(float(.48).add(core.mul(.52)));
    const microShade=float(.78).add(fineCells.mul(.22));
    const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.45).add(core.mul(.55)))):film.max(volume).mul(fragment)).mul(c.b).mul(fade).clamp(0,.88);
-   const bright=density.mul(.85).add(gas.mul(.55)).mul(-1.5).exp().negate().add(1).mul(.24).add(.72).add(packed.mul(.17)).clamp(0,1).mul(c.a.mul(.32).add(.68)).mul(microShade);
+   const bright=density.mul(.85).add(gas.mul(.55)).mul(-1.5).exp().negate().add(1).mul(.24).add(.72).add(packed.mul(.17)).clamp(0,1).mul(c.a.mul(.32).add(.68)).mul(microShade).mul(internalLight);
    const mat=new THREE.MeshPhysicalNodeMaterial({color:0xffffff,roughness:.72,metalness:0,ior:1.333,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,alphaTest:.018});
    mat.colorNode=naturalWaveWhitewater?vec3(.67,.79,.80).mul(float(1).sub(core)).add(vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1)).mul(core)):vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1));
    mat.opacityNode=opacity;
@@ -8614,8 +8625,12 @@ function updateReconstruction(g,t){
     const len=Math.hypot(gx,gy,gz)||1;norm[k]=-gx/len;norm[k+1]=-gy/len;norm[k+2]=-gz/len;
     const air=Math.min(1,sample(rcAir,x,y,z)/Math.max(.12,sample(rcDensity,x,y,z)));
     // Effective scattering increases with gas fraction, not a flat foam mask.
-    const scatter=1-Math.exp(-air*3.2);
-    col[k]=.26+.68*scatter;col[k+1]=.66+.31*scatter;col[k+2]=.72+.26*scatter;count++;
+    const radius=.68+.32*Math.min(1,air);
+    const tau=air*3.2/radius;
+    const scatter=1-Math.exp(-tau);
+    const sunAir=Math.min(1,sample(rcAir,x+.16,y+.32,z+.08)/Math.max(.12,sample(rcDensity,x+.16,y+.32,z+.08)));
+    const direct=Math.exp(-tau*.32-sunAir*.72),light=.67*direct+.33+.38*(1-direct);
+    col[k]=.26*(1-scatter)+.94*scatter*light;col[k+1]=.66*(1-scatter)+.97*scatter*light;col[k+2]=.72*(1-scatter)+.99*scatter*light;count++;
    }
   },bounds);
   geo.setDrawRange(0,count);for(const name of ['position','normal','color'])geo.attributes[name].needsUpdate=true;
@@ -11048,7 +11063,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.39.1 volumetric fallback: '+volumeMarchFault);
+ status('28.39.2 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11483,4 +11498,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.39.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.39.2 -->

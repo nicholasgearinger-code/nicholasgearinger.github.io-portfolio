@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.2 Shared geometry surface and ceiling optics</title>
+<title>Rift Water Lab · WebGPU 28.19.3 Curvature and captured environment optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -305,7 +305,19 @@ const reciprocalWaveLight=!new URLSearchParams(location.search).has('oldCeilingL
 const geometryTransportEnabled=new URLSearchParams(location.search).has('geometryTransport');
 const gpuOpticalGeometry=geometryTransportEnabled&&!new URLSearchParams(location.search).has('cpuOpticalGeometry');
 const geometryShaderEnabled=geometryTransportEnabled&&!new URLSearchParams(location.search).has('oldGeometryShaders');
+const curvatureOptics=geometryShaderEnabled&&!new URLSearchParams(location.search).has('noCurvatureOptics');
+const capturedEnvironmentOptics=geometryShaderEnabled&&!new URLSearchParams(location.search).has('noEnvironmentCapture');
 let opticalGeometryTexture=null,opticalGeometryControls=null;
+function geometryCurvature(){
+ const {float,vec2,texture,positionWorld,smoothstep}=oceanTSL;
+ if(!curvatureOptics||!opticalGeometryTexture)return float(0);
+ const c=opticalGeometryControls,q=positionWorld.xz.sub(c.xy).div(c.z.mul(1.25)).add(.5);
+ const edge=q.min(float(1).sub(q));
+ const g=q.clamp(0,1).mul(23),ij=g.floor().min(22),fr=g.sub(ij);
+ const fetch=(x,y)=>texture(opticalGeometryTexture,vec2(ij.x.add(x+.5).div(32),ij.y.add(y+.5).div(24))).a;
+ const a=fetch(0,0),b=fetch(1,0),d=fetch(0,1),e=fetch(1,1);
+ return a.mul(float(1).sub(fr.x)).add(b.mul(fr.x)).mul(float(1).sub(fr.y)).add(d.mul(float(1).sub(fr.x)).add(e.mul(fr.x)).mul(fr.y)).mul(smoothstep(.08,.20,edge.x.min(edge.y))).mul(c.w);
+}
 function geometryOpticalNormal(base){
  if(!geometryShaderEnabled||!oceanTSL)return base.normalize();
  const {uniform,vec2,vec3,float,texture,positionWorld,smoothstep}=oceanTSL;
@@ -474,7 +486,8 @@ function updateColorProbe(t){
        // along the approximate exit path. The crest proxy is geometric.
        const crest=oceanTSL.positionWorld.y.max(0);
        const tilt=float(1).sub(macroNormal.y.abs().clamp(0,1));
-       const crestMask=soft(.08,.65,crest).mul(soft(.025,.28,tilt));
+       const bend=geometryCurvature();
+       const crestMask=soft(.08,.65,crest).mul(soft(.025,.28,tilt)).mul(float(1).add(bend.negate().mul(3).clamp(-.25,.65)));
        const shortColumn=opticalPath.min(3).mul(.45).add(.12);
        const attenuation=sharedSurfaceSigma.mul(shortColumn).negate().exp();
        const backlight=Vworld.negate().dot(sun).max(0).pow(3).mul(.75).add(.25);
@@ -616,7 +629,7 @@ function updateUnderwaterMirror(t){
  if(!mirrorWeight)return;
  // The planar capture is not valid for steep moving wave geometry. Default
  // to the existing analytic Fresnel radiance until a curved reflector exists.
- if(!new URLSearchParams(location.search).has('planarUnderwaterMirror')){mirrorWeight.value=0;return;}
+ if(!capturedEnvironmentOptics&&!new URLSearchParams(location.search).has('planarUnderwaterMirror')){mirrorWeight.value=0;return;}
  if(mirrorFailed||!underwaterActive||underwaterBlend<.12||opticalMode==='legacy'||undersideMode!=='enhanced'||reflectionMode!=='enhanced'||!waterFloor){mirrorWeight.value=0;return;}
  if(t-mirrorLast<(simTier===2?.33:simTier===1?.22:.15))return;
  const target=underwaterMirror,previous=renderer.getRenderTarget();
@@ -1001,7 +1014,16 @@ function createOceanMaterial(options){
       const towardFloor=reflectedRay.y.negate().max(0);
       const floorPath=depth.div(towardFloor.max(.16)).min(80);
       const floorRadiance=vec3(.22,.36,.37).mul(underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w)).mul(floorPath.mul(2)).negate().exp()).mul(towardFloor.pow(.45));
-      const reflectedEnvironment=vec3(.009,.033,.061).add(floorRadiance.mul(.82)).add(vec3(.025,.10,.16).mul(float(1).sub(underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w)).mul(floorPath).negate().exp())));
+      let reflectedEnvironment=vec3(.009,.033,.061).add(floorRadiance.mul(.82)).add(vec3(.025,.10,.16).mul(float(1).sub(underwaterPathOptics.xyz.add(vec3(underwaterPathOptics.w)).mul(floorPath).negate().exp())));
+      if(capturedEnvironmentOptics&&underwaterMirror&&mirrorMatrix&&mirrorWeight){
+       const clip=mirrorMatrix.mul(vec4(positionWorld,1));
+       const projected=clip.xy.div(clip.w.max(.001));
+       const uv=vec2(projected.x.mul(.5).add(.5),float(.5).sub(projected.y.mul(.5))).add(localNormal.xz.mul(.018));
+       const edge=uv.min(float(1).sub(uv));
+       const mask=oceanTSL.smoothstep(.02,.12,edge.x.min(edge.y)).mul(oceanTSL.smoothstep(.01,.2,clip.w)).mul(mirrorWeight).mul(towardFloor).mul(.55);
+       const captured=oceanTSL.texture(underwaterMirror.texture,uv.clamp(.002,.998)).rgb;
+       reflectedEnvironment=reflectedEnvironment.mul(float(1).sub(mask)).add(captured.mul(mask));
+      }
       // Broad sky luminance and soft circumsolar scattering are sampled
       // through Snell's window. No periodic brightness term.
       const skyY=skyRay.y.max(0);
@@ -1015,7 +1037,7 @@ function createOceanMaterial(options){
       if(reciprocalWaveLight){
        const macroSun=n.dot(sun);
        const visibility=oceanTSL.smoothstep(-.12,.65,macroSun).mul(.68).add(.32);
-       const localCrest=oceanTSL.smoothstep(.08,.65,positionWorld.y).mul(oceanTSL.smoothstep(.025,.28,float(1).sub(n.y.abs().clamp(0,1))));
+       const localCrest=oceanTSL.smoothstep(.08,.65,positionWorld.y).mul(oceanTSL.smoothstep(.025,.28,float(1).sub(n.y.abs().clamp(0,1)))).mul(float(1).add(geometryCurvature().negate().mul(3).clamp(-.25,.65)));
        const entryPath=crestThickness.div(microNormal.dot(sun).abs().max(.25)).min(6);
        const transmittedSun=sigmaT.mul(entryPath).negate().exp();
        const crestGlow=vec3(.035,.25,.21).mul(transmittedSun).mul(localCrest).mul(visibility).mul(sunDot.pow(3).mul(.75).add(.25)).mul(.85);
@@ -2663,7 +2685,15 @@ fn packGeometry(@builtin(global_invocation_id) id:vec3u){
  let sx=(opticalGeometry[y*24u+xp]-opticalGeometry[y*24u+xm])/(f32(xp-xm)*step);
  let sz=(opticalGeometry[yp*24u+x]-opticalGeometry[ym*24u+x])/(f32(yp-ym)*step);
  let i=(y*32u+x)*4u;
- result[i]=bitcast<u32>(opticalGeometry[k]);result[i+1u]=bitcast<u32>(sx);result[i+2u]=bitcast<u32>(sz);result[i+3u]=bitcast<u32>(1.0);
+ result[i]=bitcast<u32>(opticalGeometry[k]);result[i+1u]=bitcast<u32>(sx);result[i+2u]=bitcast<u32>(sz);var curvature=0.0;
+ if(x>0u&&x<23u&&y>0u&&y<23u){
+  let h=opticalGeometry[k];
+  let xx=(opticalGeometry[k+1u]+opticalGeometry[k-1u]-2.0*h)/(step*step);
+  let zz=(opticalGeometry[k+24u]+opticalGeometry[k-24u]-2.0*h)/(step*step);
+  let xz=(opticalGeometry[k+25u]-opticalGeometry[k+23u]-opticalGeometry[k-23u]+opticalGeometry[k-25u])/(4.0*step*step);
+  curvature=((1.0+sz*sz)*xx-2.0*sx*sz*xz+(1.0+sx*sx)*zz)/max(0.001,2.0*pow(1.0+sx*sx+sz*sz,1.5));
+ }
+ result[i+3u]=bitcast<u32>(curvature);
 }
 fn rayHash(v:u32)->f32{var h=v;h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;h=h^(h>>16u);return f32(h&0x00ffffffu)/16777216.0;}
 @compute @workgroup_size(8,8)
@@ -10593,4 +10623,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.3 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.28.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.29.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.28.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.29.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -266,7 +266,7 @@ let createWakeSolver,createGPUFFTOcean;
 try {
  ({createWakeSolver}=await import('./rift/water_lab_wake_solver.js?v=24-0'));
  window.__waterLoading?.progress(5,'Loading FFT ocean module…');
- ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-5-6'));
+ ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-29-0'));
  window.__waterLoading?.progress(7,'Preparing simulation code…');
 } catch(error) {
  window.__waterLoading?.fail('Module loading failed: '+(error?.message||error));
@@ -5222,7 +5222,7 @@ async function startFFT(){
  fftMessage('22.0: initializing deterministic 64² spectrum…');
  try{
   const next=await createGPUFFTOcean({
-   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),
+   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),evolvingSpectrum:!new URLSearchParams(location.search).has('fixedSpectrum'),
    onError:message=>{
     fftFault=String(message);
     fftMessage('analytic fallback · '+fftFault.slice(0,48));
@@ -10853,7 +10853,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.28.0 volumetric fallback: '+volumeMarchFault);
+ status('28.29.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11079,7 +11079,7 @@ async function init3D(forceWebGL=false){
    wakeSolver?.advance(dt,{x:boat.position.x,z:boat.position.z,
      heading:boatHeading,speed:boatSpeed,bob:vy,turnRate:turnVelocity,
      amount:wakeAmount*hullContact*(propulsionMode==='power'?1.45:1)});
-   if(gpuFFT&&!fftFault&&waveEngine!=='analytic'&&time-lastFFTRequest>= (simTier===2?.10:simTier===1?.05:.025)){lastFFTRequest=time;gpuFFT.request(time,{power:1});}
+   if(gpuFFT&&!fftFault&&waveEngine!=='analytic'&&time-lastFFTRequest>= (simTier===2?.10:simTier===1?.05:.025)){lastFFTRequest=time;gpuFFT.request(time,{power:1,wind:windRipples,breaking:Math.min(2,breakingIntensity*(.18+.35*Math.min(1,plungePool.length/3)+.35*Math.min(1,turbulencePeak)))});}
    trackWake(dt);
    advanceBreakingFoam(dt,time);
    updatePlunges(dt,time);
@@ -11156,7 +11156,7 @@ async function init3D(forceWebGL=false){
   $('wakeSignal').textContent='Peak ripple: '+(lastRipple*100).toFixed(0)+' cm';
   if(gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms)&&waveEngine!=='analytic'){
    fftMessage('22.0 validated '+gpuFFT.size+'² · '+gpuFFT.frameCount+
-     ' fields · '+(gpuFFT.rms*100).toFixed(1)+' cm RMS · '+(gpuFFT.imaginaryLeak*100).toFixed(3)+' cm imag');
+     ' fields · '+(gpuFFT.rms*100).toFixed(1)+' cm RMS · '+(gpuFFT.imaginaryLeak*100).toFixed(3)+' cm imag · spectral '+(gpuFFT.spectralUpdates??0));
   }
   else if(fftFault&&waveEngine!=='analytic')fftMessage('analytic fallback · '+fftFault.slice(0,100));
   else if(gpuFFT&&!fftFault&&waveEngine!=='analytic'){
@@ -11288,4 +11288,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.28.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.29.0 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.42.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.42.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.42.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.42.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -557,7 +557,12 @@ function updateColorProbe(t){
       const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(unifiedOpticalComposite?float(1).div(bent.z.abs().max(.15)):rayScale).min(80);
       const lagoonColumn=oceanTSL.attribute('interfaceColumn','vec2');
       const lagoonShallow=lagoonColumn.x.greaterThanEqual(0).select(float(1).sub(soft(.12,2.5,lagoonColumn.x)),float(0));
-      const trans=sharedSurfaceSigma.mul(opticalPath).mul(float(1).sub(lagoonShallow.mul(.45))).negate().exp();
+      // Selective absorption through the actual captured ray, not a surface tint.
+      const tropicalDepth=lagoonColumn.x.greaterThanEqual(0).select(lagoonColumn.x,opticalPath.mul(.55));
+      const tropicalWeight=soft(.025,.35,tropicalDepth).mul(float(1).sub(soft(3,12,tropicalDepth)));
+      const tropicalSigma=vec3(.42,.065,.035);
+      const sigma=sharedSurfaceSigma.mul(float(1).sub(tropicalWeight)).add(tropicalSigma.mul(tropicalWeight));
+      const trans=sigma.mul(opticalPath).negate().exp();
       const Vworld=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
       const sun=vec3(16,35,8).normalize();
       const facingSun=opticalWorldNormal.normalize().dot(sun).max(0);
@@ -589,7 +594,8 @@ function updateColorProbe(t){
       }
       const displacedColor=texture(colorProbeTarget.texture,refractedUV).rgb;
       const transmittedColor=depthSafeReconstruction?captured.mul(float(1).sub(safeWeight)).add(displacedColor.mul(safeWeight)):displacedColor;
-      const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans)));
+      const lagoonRadiance=vec3(.015,.43,.49).mul(float(1).sub(opticalPath.mul(-.32).exp())).mul(tropicalWeight).mul(.38);
+      const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans))).add(lagoonRadiance);
       const rs=ci.sub(ct.mul(1.333)).div(ci.add(ct.mul(1.333)).max(.0001));
       const rp=ci.mul(1.333).sub(ct).div(ci.mul(1.333).add(ct).max(.0001));
       const fresnel=unifiedOpticalComposite?rs.mul(rs).add(rp.mul(rp)).mul(.5).clamp(0,1):float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
@@ -601,7 +607,7 @@ function updateColorProbe(t){
        // Smooth directional sky radiance: no harmonic cloud pattern on water.
        const R=Vworld.negate().reflect(opticalWorldNormal.normalize());
        const up=R.y.max(0).pow(.65);
-       const sky=vec3(.45,.64,.79).mul(float(1).sub(up)).add(vec3(.09,.28,.56).mul(up));
+       const sky=vec3(.25,.60,.75).mul(float(1).sub(up)).add(vec3(.055,.32,.58).mul(up));
        const horizon=soft(-.18,.12,R.y);
        reflectedSky=vec3(.025,.11,.17).mul(float(1).sub(horizon)).add(sky.mul(horizon));
       }else if(directionalLiveReflection&&oceanTSL.normalWorld&&oceanTSL.cameraPosition){
@@ -642,6 +648,9 @@ function updateColorProbe(t){
        reflectedSky=reflectedSky.mul(float(1).sub(weight)).add(reflection.mul(weight));
       }
       let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(unifiedOpticalComposite?float(1):faceVisibility));
+      // Small depth-dependent color correction also covers neutral captured sand and sky.
+      const lagoonGrade=vec3(.72,1.06,1.04);
+      opticalColor=opticalColor.mul(vec3(1).mul(float(1).sub(tropicalWeight.mul(.65))).add(lagoonGrade.mul(tropicalWeight.mul(.65))));
       // Coastal whitewater belongs to the same captured dielectric surface.
       const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35))).mul(.64);
       opticalColor=opticalColor.mul(float(1).sub(foamCoverage)).add(vec3(.88,.94,.95).mul(foamCoverage));
@@ -11293,7 +11302,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.42.2 volumetric fallback: '+volumeMarchFault);
+ status('28.42.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11619,7 +11628,8 @@ async function init3D(forceWebGL=false){
    let pending;
    const live=liveOpticsTest&&!liveOpticsFault&&!colorProbeFault&&!pathProbeFault&&colorProbeReady&&refractionProbeMaterial&&underwaterBlend<.08&&nearWater?.material===waterNearMaterial;
    if(live){
-    if($('captureProbeStatus'))$('captureProbeStatus').textContent='Live optical surface active';
+    if($('captureProbeStatus'))$('captureProbeStatus').textContent='Live tropical optical surface active';
+    nearWater.userData.opticsPath='Live tropical composite';
     const original=nearWater.material;
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
@@ -11629,7 +11639,8 @@ async function init3D(forceWebGL=false){
     }catch(e){liveOpticsFault=String(e?.message||e);status('Live optics fallback: '+liveOpticsFault);}
     finally{nearWater.material=original;}
     if(liveOpticsFault)pending=renderer.render(scene,camera);
-   }else pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);
+   }else {nearWater.userData.opticsPath='Physical fallback';pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);}
+   if($('opticalAudit')){const audit=$('opticalAudit');const line='Renderer: '+nearWater.userData.opticsPath; if(!audit.textContent.includes(line))audit.textContent=audit.textContent.replace(/\nRenderer: [^\n]*/g,'')+'\n'+line;}
    if(captureColorTest)drawColorProbe();
    if(!window.__waterFirstFrame){
     if(oceanURLParams.has('transmissionProbe'))$('resolution').textContent='Transmission probe: '+(waterNearMaterial?.userData.transmissionProbe?'node active · T='+waterNearMaterial.transmission:'material fallback · probe unavailable');
@@ -11728,4 +11739,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.42.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.42.3 -->

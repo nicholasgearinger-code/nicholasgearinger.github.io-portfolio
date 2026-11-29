@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.24.1 Responsive underwater ceiling optics</title>
+<title>Rift Water Lab · WebGPU 28.25.0 Natural grouped waves and whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.24.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.25.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,6 +368,7 @@ const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics'
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
+const naturalWaveWhitewater=!new URLSearchParams(location.search).has('oldWaveWhitewater');
 const responsiveCeiling=!new URLSearchParams(location.search).has('oldCeilingBudget');
 const physicalCeiling=!new URLSearchParams(location.search).has('oldPhysicalCeiling');
 const unifiedOpticalComposite=!new URLSearchParams(location.search).has('oldOpticalComposite');
@@ -2956,7 +2957,7 @@ fn buildGeometry(@builtin(global_invocation_id) id:vec3u){
   let q=16u+k*5u;let wave=vec2f(p[q],p[q+1u]);
   let phase=dot(wave,world+phaseShift)-p[q+2u]*p[4]+p[q+3u];
   let sn=sin(phase);let cs=cos(phase);
-  let harmonic=p[13]*0.095*(1.0+0.16*coastalFade*coastalFade);
+  let harmonic=p[13]*0.095*(1.0+0.16*coastalFade*coastalFade)*${naturalWaveWhitewater?'-1.0':'1.0'};
   let amp=p[q+4u]*shore*select(1.0,p[15],normalize(wave).x< -0.48);
   height+=amp*(sn+harmonic*(cs*cs-sn*sn));
  }
@@ -3014,7 +3015,7 @@ fn trace(@builtin(global_invocation_id) id:vec3u){
   let effectiveWave=wave+select(vec2f(0.0),normal2*dot(wave,normal2)*derivative,base);
   let sn=sin(phase);let cs=cos(phase);
   let dir=normalize(wave);
-  let harmonic=select(0.0,p[13]*0.095*steep,base);
+  let harmonic=select(0.0,p[13]*0.095*steep*${naturalWaveWhitewater?'-1.0':'1.0'},base);
   let amp=p[q+4u]*shore*select(1.0,shoal,base)*select(1.0,p[15],base&&dir.x< -0.48);
   slope+=effectiveWave*amp*(cs-4.0*harmonic*sn*cs);
   elevation+=amp*(sn+harmonic*(cs*cs-sn*sn));
@@ -4902,7 +4903,7 @@ function setupOffshoreGPU(mat,geo){
     const h=float(0).toVar(),dx=float(0).toVar(),dz=float(0).toVar(),sx=float(0).toVar(),sz=float(0).toVar();
     const ca=attribute('gpuCoastA','vec4'),cb=attribute('gpuCoastB','vec4');
     const attenuation=ca.z,steep=ca.w;
-    const harmonic=controls.z.mul(.095).mul(steep);
+    const harmonic=controls.z.mul(naturalWaveWhitewater?-.095:.095).mul(steep);
     for(const w of waveComponents){
      const phase=x.add(ca.x).mul(w.kx).add(z.add(ca.y).mul(w.kz)).sub(controls.x.mul(w.omega)).add(w.phase);
      const kx=cb.x.add(1).mul(w.kx).add(cb.y.mul(w.kz)),kz=cb.z.add(1).mul(w.kz).add(cb.y.mul(w.kx));
@@ -5070,9 +5071,14 @@ function makeSurface(){
 // This is a directional wave-spectrum approximation; true GPU FFT remains
 // a separate migration milestone.
 const waveComponents=[
+ ...(naturalWaveWhitewater?[
+ [.43,58,.14,.7],[.32,49,.19,2.3],[.25,39,.08,4.6],
+ [.14,13,-.55,.8],[.08,6.3,.93,3.1],[.04,3.9,-.93,5.7],
+ [.18,24,1.12,1.9],[.085,8.7,-1.24,4.2],[.045,4.8,.32,2.6]
+ ]:[
  [.57,58,.14,.7],[.36,32,-.30,2.3],[.22,19,.47,4.6],
  [.135,11,-.60,.8],[.075,6.3,.93,3.1],[.038,3.9,-.93,5.7],
- [.14,24,1.12,1.9],[.085,8.7,-1.24,4.2],[.035,4.8,.32,2.6]
+ [.14,24,1.12,1.9],[.085,8.7,-1.24,4.2],[.035,4.8,.32,2.6]])
 ].map(([amplitude,wavelength,direction,phase])=>{
  const k=2*Math.PI/wavelength;
  return {amplitude,chopLimit:.22/k,kx:Math.sin(direction)*k,kz:Math.cos(direction)*k,
@@ -5105,8 +5111,9 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
   if(framePhase){const q=phaseIndex*2,s=cachedPhase[q],c=cachedPhase[q+1],a=framePhase[q],b=framePhase[q+1];sinPhase=s*b+c*a;cosPhase=c*b-s*a;}else{sinPhase=Math.sin(phase);cosPhase=Math.cos(phase);}phaseIndex++;
   // A second harmonic narrows crests and broadens troughs; its exact
   // derivative keeps boat probes and rendered normals consistent.
-  const sharp=sinPhase+harmonic*(cosPhase*cosPhase-sinPhase*sinPhase);
-  const derivative=cosPhase-4*harmonic*sinPhase*cosPhase;
+  const h=naturalWaveWhitewater?-harmonic:harmonic;
+  const sharp=sinPhase+h*(cosPhase*cosPhase-sinPhase*sinPhase);
+  const derivative=cosPhase-4*h*sinPhase*cosPhase;
   const crossFactor=wave.dirX<-.48?crossingSwell:1;
   const a=amplitude*crossFactor;
   elevation+=a*sharp;
@@ -7045,11 +7052,12 @@ function advanceFoamDensity(dt,t){
   const w=waveField(x,z,t,foamWaveScratch);
   const crest=Math.max(0,Math.min(1,(w.height-.42)/.85));
   const steep=Math.max(0,Math.min(1,(Math.hypot(w.slopeX,w.slopeZ)-.15)/.30));
-  const band=.48+.52*wwNoise(x*.63-t*.18,z*.63-t*.11,71);
+  const band=naturalWaveWhitewater?.28+.72*wwNoise((x-vx*.65)*.43-t*.09,(z-vz*.65)*.43-t*.06,71):.48+.52*wwNoise(x*.63-t*.18,z*.63-t*.11,71);
   const compression=Math.max(0,Math.min(1,(w.compression-.06)/.27));
   const crestSource=plungePool.length?crestFoamSource(x,z):0;
   const obstacleSource=activeObjectFoam.length?objectFoamSource(x,z):0;
-  const waveAir=(crest*steep*steep*.30+compression*compression*(.15+.85*crest)*.65)*band*whitecapIntensity*breakingIntensity+crestSource*.72+obstacleSource*.80;
+  const breaker=naturalWaveWhitewater?Math.max(0,Math.min(1,(Math.max(steep*.72,compression)-.24)/.76))*crest:crest;
+  const waveAir=(breaker*steep*steep*.30+compression*compression*(.08+.92*breaker)*.65)*band*whitecapIntensity*breakingIntensity+crestSource*.72+obstacleSource*.80;
   const dx=x-boat.position.x,dz=z-boat.position.z,along=dx*fx+dz*fz,side=dx*fz-dz*fx;
   const stern=Math.exp(-((along+2.25)*(along+2.25)*.30+side*side*.85));
   const hull=Math.exp(-along*along*.30-Math.pow(Math.abs(side)-.70,2)*4.2);
@@ -7416,10 +7424,12 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(cells).clamp(.025,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(packed.mul(2).clamp(0,1)));
    const volume=float(1).sub(gas.mul(-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
-   const opacity=film.max(volume).mul(fragment).mul(c.b).clamp(0,.94);
+   const core=packed.mul(.65).add(gas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
+   const porous=fragment.mul(float(.65).add(core.mul(.35)));
+   const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.45).add(core.mul(.55)))):film.max(volume).mul(fragment)).mul(c.b).clamp(0,.94);
    const bright=density.mul(.85).add(gas.mul(.55)).mul(-1.5).exp().negate().add(1).mul(.24).add(.72).add(packed.mul(.17)).clamp(0,1).mul(c.a.mul(.32).add(.68));
    const mat=new THREE.MeshPhysicalNodeMaterial({color:0xffffff,roughness:.72,metalness:0,ior:1.333,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,alphaTest:.018});
-   mat.colorNode=vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1));
+   mat.colorNode=naturalWaveWhitewater?vec3(.48,.66,.69).mul(float(1).sub(core)).add(vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1)).mul(core)):vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1));
    mat.opacityNode=opacity;
    mat.userData.gpuFoamSkin=true;return mat;
   }catch(e){foamShaderFault=String(e?.message||e);console.warn('GPU foam shading fallback',e);return null;}
@@ -9410,8 +9420,8 @@ function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  const volume=coastalVolumeOpticalDepth(x,z);
  if(b.foam<.015&&b.air<.015&&volume<.001)return;
  const ax=x-t*b.vx*.65,az=z-t*b.vz*.65;
- const grain=.5+.25*Math.sin(ax*5.3+az*7.7)+.2*Math.sin(ax*11.4-az*9.2);
- const f=Math.max(0,Math.min(1,b.foam*foamStrength*1.6-grain*.38));
+ const grain=naturalWaveWhitewater?(.65*wwNoise(ax*.85,az*.85,91)+.35*wwNoise(ax*2.8,az*2.8,43)):.5+.25*Math.sin(ax*5.3+az*7.7)+.2*Math.sin(ax*11.4-az*9.2);
+ const f=Math.max(0,Math.min(1,b.foam*foamStrength*(naturalWaveWhitewater?1.35:1.6)-grain*(naturalWaveWhitewater?.48:.38)));
  const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
  const white=Math.min(.96,1-Math.exp(-f*3-gas*.8))*b.weight*Math.min(1,b.depth/.035);
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
@@ -10816,7 +10826,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.24.1 volumetric fallback: '+volumeMarchFault);
+ status('28.25.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11251,4 +11261,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.24.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.25.0 -->

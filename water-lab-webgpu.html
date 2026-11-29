@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.21.1 Shared GPU hydrodynamic transport</title>
+<title>Rift Water Lab · WebGPU 28.22.0 Optical pipeline audit and adaptive lighting</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.21.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.22.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -127,6 +127,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
    <div class="diagnosticBody">
     <p>Separate renderer test; the original FFT lab remains unchanged.</p>
     <div id="metrics"><span id="backend">Backend: detecting</span><span id="resolution">Resolution: —</span><span id="buoyancyState">Buoyancy: initializing</span><span id="driveStatus">Drive: STOP</span><span id="distanceStatus">Travel: 0 m</span><span id="heading">Heading: 0°</span><span id="wakeStatus">Wake: dynamic</span><span id="fftStatus">FFT: initializing</span><span id="wakeSignal">Ripples: waiting</span><span id="foamStatus">Foam: initializing</span></div>
+    <p id="opticalAudit" style="white-space:pre-line;color:#bcece8">Optical pipeline: waiting</p>
     <p id="log" aria-live="polite">Checking GPU access…</p>
    </div>
   </details>
@@ -1232,6 +1233,8 @@ let scatteringMode='screen',scatteringDiffusion=1.1,scatteringMotion=1,
  softShaftTexture=null,softShaftGeometry=null,softShafts=null,softShaftMeshes=[],lastScatteringUpdate=-100;
 let particleDensity=.7,underwaterParticles=null;
 let screenScatteringQuality='low',scatteringShadows=1;
+const opticalAuditMode=!new URLSearchParams(location.search).has('legacyLightStack');
+function activePhotonVolume(){return scatteringMode==='screen'&&screenSpaceReady&&volumeMarchActive&&lightFrames>0&&!lightFault&&causticMode==='wave'&&opticalMode!=='legacy'&&atmospherePreset!=='off'&&volumetricStrength>.01;}
 let objectShadowQuality='fast',shadowSoftness=2,waveShadowStrength=1;
 let waveTransmissionMode='enhanced',waveTransmissionStrength=1,
  waveTransmissionTexture=null,waveTransmissionPixels=null,
@@ -1665,8 +1668,9 @@ function updateSoftVolumetricShafts(t){
  if(!softShafts||!camera)return;
  const enabled=(scatteringMode==='soft'||scatteringMode==='screen')&&volumetricStrength>.01&&
   underwaterActive&&underwaterBlend>.08&&opticalMode!=='legacy'&&atmospherePreset!=='off';
- softShafts.visible=enabled;
- if(!enabled)return;
+ const useFallback=enabled&&!(opticalAuditMode&&activePhotonVolume());
+ softShafts.visible=useFallback;
+ if(!useFallback)return;
  const max=shaftQuality==='high'?16:shaftQuality==='low'?6:11;
  const cameraDepth=opticalDepth;
  const clarity=Math.max(.45,waterClarity);
@@ -3407,7 +3411,8 @@ function dispatchLightGPU(f,t,cx,cz,width){
   let pass=enc.beginComputePass();pass.setPipeline(g.trace);pass.setBindGroup(0,g.group);pass.dispatchWorkgroups(Math.ceil(p[0]/8),Math.ceil(p[0]/8));pass.end();
   pass=enc.beginComputePass();pass.setPipeline(g.shade);pass.setBindGroup(0,g.group);pass.dispatchWorkgroups(Math.ceil(LIGHT_N/8),Math.ceil(LIGHT_N/8),LIGHT_LAYERS);pass.end();
   // Each dispatch starts from the current photon seed, not previous-frame history.
-  const bounces=underwaterActive&&g.propagation?(screenScatteringQuality==='high'?3:screenScatteringQuality==='low'?0:2):0;
+  const bounces=underwaterActive&&g.propagation?(screenScatteringQuality==='high'?3:screenScatteringQuality==='low'?(opticalAuditMode?1:0):2):0;
+  g.activeBounces=bounces;g.activeSpectral=0;
   if(bounces){
    const q=g.propagation;
    enc.copyBufferToBuffer(g.result,LIGHT_BYTES,q.a,0,LIGHT_BYTES);
@@ -3417,8 +3422,9 @@ function dispatchLightGPU(f,t,cx,cz,width){
    }
    enc.copyBufferToBuffer(bounces%2?q.b:q.a,0,g.result,LIGHT_BYTES,LIGHT_BYTES);
   }
-  if(g.spectralGPU&&underwaterActive&&screenScatteringQuality!=='low'){
-   const q=g.spectralGPU,iterations=screenScatteringQuality==='high'?3:2;
+  if(g.spectralGPU&&underwaterActive&&(screenScatteringQuality!=='low'||opticalAuditMode)){
+   const q=g.spectralGPU,iterations=screenScatteringQuality==='high'?3:screenScatteringQuality==='low'?1:2;
+   g.activeSpectral=iterations;
    const sigma=sharedTransportSigma(),scatter=(atmospherePreset==='coastal'?.055:.018)/Math.max(.4,waterClarity);
    d.queue.writeBuffer(q.optics,0,new Float32Array([...sigma,scatter,0,0,0,0]));
    enc.clearBuffer(q.a);
@@ -10760,8 +10766,8 @@ function updateVolumeMarch(){
  const clarity=Math.max(.4,waterClarity);
  const strength=underwaterActive&&causticMode==='wave'&&lightFrames>0&&!lightFault?Math.min(.24,(photoOptics?.065:.085)*volumetricStrength*underwaterBlend):0;
  volumeMarchControls.value.set(strength,(.045+.035*Math.max(0,depthAbsorption)+.025*underwaterScatter)/clarity,clarity,Math.max(0,depthAbsorption));
- volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?12:18;
- if(volumePathQuality)volumePathQuality.value=screenScatteringQuality==='high'?2:screenScatteringQuality==='low'?0:1;
+ volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?(opticalAuditMode&&simTier===2?8:12):18;
+ if(volumePathQuality)volumePathQuality.value=screenScatteringQuality==='high'?2:screenScatteringQuality==='low'?(opticalAuditMode&&directionalAtlas?1:0):1;
  if(volumeSpectralSigma)volumeSpectralSigma.value.set(...sharedTransportSigma());
  if(volumeScatterCoefficient)volumeScatterCoefficient.value=(atmospherePreset==='coastal'?.055:.018)/clarity;
  if(volumeWaterline)volumeWaterline.value=adaptiveSpectralVolume?sampleFinalWaterSurface(camera.position.x,camera.position.z,clockTime):0;
@@ -10780,7 +10786,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.21.1 volumetric fallback: '+volumeMarchFault);
+ status('28.22.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10869,6 +10875,8 @@ function updateScreenSpaceLighting(){
  // Shadow influence scales attenuation/fog contrast rather than a
  // second, unbounded full-screen light pass.
  screenGodrays.density.value*=Math.max(.1,scatteringShadows);
+ // Retain a restrained geometry-shadow contribution rather than stacking full-strength shafts.
+ if(opticalAuditMode&&activePhotonVolume())screenGodrays.density.value*=.35;
  updateVolumeMarch();
  return true;
 }
@@ -11076,6 +11084,7 @@ async function init3D(forceWebGL=false){
   // Telemetry is independent of simulation and rendering. Update at 5 Hz.
   if(nowFrame-lastTelemetry>=200){lastTelemetry=nowFrame;
   $('boatSpeed').textContent='Speed: '+boatSpeed.toFixed(1)+' m/s';
+  if($('diagnostics').open){const g=lightGPU;const ready=activePhotonVolume()&&underwaterActive&&underwaterBlend>.12;const fault=volumeMarchFault||screenSpaceFault||lightFault; $('opticalAudit').textContent=['Optical pipeline: '+(ready?'photon volume active':underwaterActive?'fallback / waiting':'surface view'),'Photon atlas: '+(lightFrames?(g?.native?'GPU resident':'readback')+' · '+lightFrames+' updates':'waiting'),'Volume steps: '+(ready?(volumeMarchSteps?.value??0):0)+' · directional '+(ready&&volumePathQuality?.value>0?'on':'off'),'Propagation: '+(ready?(g?.activeBounces??0):0)+' · spectral '+(ready?(g?.activeSpectral??0):0),'Sediment: '+(sedimentControls?.value>0?'active':sedimentFault?'fallback':'waiting'),'Render scale: '+adaptivePixelRatio.toFixed(2)+'× · sim tier '+simTier+(fault?'\nOptics fault: '+fault.slice(0,180):'')].join('\n');}
   $('distanceStatus').textContent='Travel: '+totalTravel.toFixed(1)+' m';
   $('wakeSignal').textContent='Peak ripple: '+(lastRipple*100).toFixed(0)+' cm';
   if(gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms)&&waveEngine!=='analytic'){
@@ -11212,4 +11221,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.21.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.22.0 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.41.1 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.41.2 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4518,8 +4518,8 @@ function stepShoreHydro(t){
   // Undo the visual shoreline attenuation before feeding incident energy into the physical solver.
   const incidentAmplitude=(incoming.height-farSwell.height)/Math.max(.55,shorelineWaveFactor(x,boundary));
   const gain=Math.min(1.35,Math.pow(3.5/d,.20)*1.05);
-  const limit=Math.min(.42,d*.36);
-  const eta=Math.max(-Math.min(.27,d*.42),Math.min(limit,incoming.height*.85+incidentAmplitude*gain*.10+rear.driver*.05));
+  const limit=Math.min(.65,d*.48);
+  const eta=Math.max(-Math.min(.27,d*.42),Math.min(limit,incoming.height*.75+incidentAmplitude*gain*.15+rear.driver*.35));
   a.forcing[c]=eta;
   a.incident[c]=-eta*Math.sqrt(9.81/d);
 
@@ -4645,7 +4645,7 @@ function stepShoreHydro(t){
 const shoreSurfaceSample={height:0,sx:0,sz:0,foam:0,weight:0};
 const coastalFlowSample={};
 function sampleShoreBore(x,z,out=shoreSurfaceSample){
- out.height=out.sx=out.sz=out.foam=out.air=out.roller=out.weight=out.depth=out.vx=out.vz=0;
+ out.height=out.sx=out.sz=out.foam=out.air=out.roller=out.weight=out.depth=out.vx=out.vz=out.weightX=out.weightZ=0;
  const a=shoreHydro;if(!a||Math.abs(x)>=65)return out;
  const d=z-islandCoastZ(x)-SHORE_INNER;
  if(d<0||d>=SHORE_CELLS*SHORE_DZ)return out;
@@ -4658,10 +4658,15 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  const near=h0+(h1-h0)*f,far=h2+(h3-h2)*f;
  const mix4=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;
  const foam=mix4(a.breaker),depth=mix4(a.h);
- const edge=Math.min(1,(65-Math.abs(x))/6,d/.75,(SHORE_CELLS*SHORE_DZ-d)/7.0);
+ const lateral=Math.max(0,Math.min(1,(65-Math.abs(x))/6));
+ const inner=Math.max(0,Math.min(1,d/.75));
+ const outer=Math.max(0,Math.min(1,(SHORE_CELLS*SHORE_DZ-d)/7.0));
+ const edge=Math.min(lateral,inner,outer);
  const wet=Math.min(1,depth/.004);
  const e=Math.max(0,edge);
  out.weight=e*e*(3-2*e)*wet;
+ const dw=outer<inner&&outer<lateral? -6*outer*(1-outer)*wet/7:0;
+ out.weightZ=dw;out.weightX=-dw*(2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1));
  out.depth=depth;
  // Monotone cubic reconstruction of the free surface across the shore.
  // Shared endpoint derivatives remove the piecewise-linear crease at cell boundaries.
@@ -4703,7 +4708,7 @@ function createContinuousSurf(){
  if(!foamDetailAlpha)foamDetailAlpha=makeFoamDetailAlpha();
  const foamUV=new Float32Array(n*2);for(let k=0;k<n;k++){foamUV[k*2]=p[k*3]/9.7;foamUV[k*2+1]=p[k*3+2]/9.7;}g.setAttribute('uv1',new THREE.BufferAttribute(foamUV,2).setUsage(THREE.DynamicDrawUsage));g.userData.foamRest=foamUV.slice();g.userData.foamBack=new Float32Array(n*2);
  const mat=new THREE.MeshBasicMaterial({color:0xffffff,vertexColors:true,alphaMap:foamDetailAlpha,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,forceSinglePass:true,alphaTest:.025,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
- shoreContinuousMesh=new THREE.Mesh(g,mat);shoreContinuousMesh.frustumCulled=false;shoreContinuousMesh.renderOrder=2;scene.add(shoreContinuousMesh);
+ shoreContinuousMesh=new THREE.Mesh(g,mat);shoreContinuousMesh.frustumCulled=false;shoreContinuousMesh.renderOrder=2;shoreContinuousMesh.visible=new URLSearchParams(location.search).has('legacySurfRibbon');scene.add(shoreContinuousMesh);
  // Cache stationary terrain and interpolation coordinates.
  const d=new Float32Array(n);
  for(let k=0;k<n;k++){const x=p[k*3],z=p[k*3+2],off=z-islandCoastZ(x);d[k]=off<=20.18?beachSurfaceHeight(x,z):-seabedDepth(x,z);}
@@ -4712,7 +4717,7 @@ function createContinuousSurf(){
 }
 const surfSample={};
 function updateContinuousSurf(t){
- if(!shoreContinuousMesh||!shoreHydro||t-surfLast<(simTier===2?.12:.085))return;
+ if(!shoreContinuousMesh?.visible||!shoreHydro||t-surfLast<(simTier===2?.12:.085))return;
  surfLast=t;
  const g=shoreContinuousMesh.geometry,p=g.attributes.position,c=g.attributes.color,bed=g.userData.bed;
  const uv=g.attributes.uv1,back=g.userData.foamBack,rest=g.userData.foamRest;
@@ -8642,7 +8647,7 @@ function rcSurfaceOffset(x,z){if(!rcIntegrated||!rcHeightOwner)return 0;const u=
 function clearReconstruction(){rcHeightTarget.fill(0);rcOwner=null;rcLast=-100;rcTriangles=0;if(rcMesh)rcMesh.visible=false;}
 function updateReconstruction(g,t){
  if(rcFault||new URLSearchParams(location.search).has('noReconstruct'))return;
- if(rcOwner===g&&t-rcLast<(g.coastal?(simTier===2?.16:.085):(simTier===2?.22:.13)))return;
+ if(rcOwner===g&&t-rcLast<(g.coastal?(simTier===2?.20:.12):(simTier===2?.22:.13)))return;
  try{
   const integrated=rcIntegrated&&!g.coastal;
   if(!integrated&&!rcMesh)rcCreate();rcOwner=g;rcLast=t;
@@ -9935,8 +9940,10 @@ function animateWaves(t){
   const coastalGain=(disturbance!==0||liquidLift!==0)?shorelineWaveFactor(wx,wz):1;
   const bore=sampleShoreBore(wx,wz);
   if(film&&(waterNearMaterial?.userData.shoreFilm||waterNearMaterial?.userData.shoreTransmission)){
-   const d=beach?bore.depth:Math.max(0,seabedDepth(wx,wz)+wave.height);
-   const localDepth=beach?d:d+(bore.depth-d)*bore.weight;
+   const d=Math.max(0,seabedDepth(wx,wz)+wave.height);
+   const beachT=beach?Math.max(0,Math.min(1,(20.18-(wz-coast))/3)):0;
+   const opticalBlend=Math.max(bore.weight,beachT*beachT*(3-2*beachT));
+   const localDepth=d+(bore.depth-d)*opticalBlend;
    if(interfaceData){interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.98,(bore.foam*.65+bore.air*.45)*bore.weight*foamStrength);}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
@@ -9954,7 +9961,9 @@ function animateWaves(t){
    waterY+=(wetSurface-waterY)*swashBlend;
    if(bore.depth<.0015)waterY=Math.min(waterY,ground-.0015);
   }
-  wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight;wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight;
+  const levelDelta=bore.height-wave.height;
+  wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight+levelDelta*bore.weightX;
+  wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight+levelDelta*bore.weightZ;
   // Hide water wherever the fixed island/beach surface is above the wave.
   // This test runs even outside the local wake support, preventing the
   // fallback surface from drawing through the land.
@@ -11272,7 +11281,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.41.1 volumetric fallback: '+volumeMarchFault);
+ status('28.41.2 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11707,4 +11716,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.41.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.41.2 -->

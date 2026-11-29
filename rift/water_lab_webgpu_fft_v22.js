@@ -3,7 +3,7 @@
 // two radix-2 inverse FFT axes, and keeps its height field resident in storage.
 // Separate GPU device from Three.js: readback currently supplies mesh/boat
 // sampling, until native Three.js WebGPU buffer sharing is implemented.
-export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null}={}){
+export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null,evolvingSpectrum=false}={}){
  if(!navigator.gpu)throw Error('WebGPU API unavailable');
  const n=resolution|0;
  if(![64,128].includes(n))throw Error('FFT grid must be 64 or 128');
@@ -40,6 +40,10 @@ export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},
  if(!Number.isFinite(energy)||energy<.001)throw Error('Invalid initial spectral energy');
  const storage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST;
  const h0=device.createBuffer({size:bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+ const spectralA=device.createBuffer({size:cells*4,usage:storage});
+ const spectralB=device.createBuffer({size:cells*4,usage:storage});
+ const spectralCfg=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+ device.queue.writeBuffer(spectralA,0,new Float32Array(cells).fill(1));device.queue.writeBuffer(spectralB,0,new Float32Array(cells).fill(1));
  const a=device.createBuffer({size:bytes,usage:storage});
  const b=device.createBuffer({size:bytes,usage:storage});
  const staging=device.createBuffer({size:bytes,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
@@ -53,6 +57,7 @@ struct Params { time:f32, strength:f32, _pad0:f32, _pad1:f32 };
 @group(0) @binding(0) var<storage,read> seed:array<vec2f>;
 @group(0) @binding(1) var<storage,read_write> field:array<vec2f>;
 @group(0) @binding(2) var<uniform> p:Params;
+@group(0) @binding(3) var<storage,read> spectral:array<f32>;
 fn complexMul(a:vec2f,b:vec2f)->vec2f{
  return vec2f(a.x*b.x-a.y*b.y,a.x*b.y+a.y*b.x);
 }
@@ -72,8 +77,9 @@ fn main(@builtin(global_invocation_id) id:vec3u){
  let angle=w*p.time;
  let plus=vec2f(cos(angle),sin(angle));
  let minus=vec2f(cos(angle),-sin(angle));
- let h=seed[y*N+x];
- let opposite=seed[((N-y)%N)*N+((N-x)%N)];
+ let index=y*N+x;let mirror=((N-y)%N)*N+((N-x)%N);
+ let h=seed[index]*sqrt(max(0.,spectral[index]));
+ let opposite=seed[mirror]*sqrt(max(0.,spectral[mirror]));
  let conjugate=vec2f(opposite.x,-opposite.y);
  let value=complexMul(h,plus)+complexMul(conjugate,minus);
  // Normalize in spatial domain after the two inverse transforms.
@@ -116,10 +122,44 @@ fn main(@builtin(global_invocation_id) id:vec3u){
  }
  const evolutionPipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module:evolution,entryPoint:'main'}});
  const butterflyPipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module:butterfly,entryPoint:'main'}});
- const initBG=device.createBindGroup({layout:evolutionPipeline.getBindGroupLayout(0),entries:[
+ const initGroups=[spectralA,spectralB].map(buffer=>device.createBindGroup({layout:evolutionPipeline.getBindGroupLayout(0),entries:[
   {binding:0,resource:{buffer:h0}},{binding:1,resource:{buffer:a}},
-  {binding:2,resource:{buffer:params}}
- ]});
+  {binding:2,resource:{buffer:params}},{binding:3,resource:{buffer}}
+ ]}));
+ // Evolve bounded modal energy envelopes with a conservative nearest-neighbor
+ // exchange in spectral space. This is a reduced-order closure, not a quartet solver.
+ let spectralPipeline=null,spectralGroups=[],spectralIndex=0,spectralUpdates=0;
+ if(evolvingSpectrum){
+  const module=device.createShaderModule({code:`
+const N:u32=${n}u;
+struct Config {dt:f32,wind:f32,breaking:f32,time:f32};
+@group(0) @binding(0) var<storage,read> old:array<f32>;
+@group(0) @binding(1) var<storage,read_write> next:array<f32>;
+@group(0) @binding(2) var<uniform> cfg:Config;
+@group(0) @binding(3) var<storage,read> seed:array<vec2f>;
+fn idx(x:u32,y:u32)->u32{return (y%N)*N+(x%N);}
+fn exchange(i:u32,j:u32)->f32{
+ let ei=dot(seed[i],seed[i]);let ej=dot(seed[j],seed[j]);
+ return min(ei,ej)*(old[j]-old[i])/max(ei,.000001);
+}
+@compute @workgroup_size(8,8) fn evolve(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=N||id.y>=N){return;}
+ let x=id.x;let y=id.y;let i=idx(x,y);
+ let fx=select(i32(x),i32(x)-i32(N),x>N/2u);
+ let fy=select(i32(y),i32(y)-i32(N),y>N/2u);
+ let k=vec2f(f32(fx),f32(fy))*(6.2831853/${domain}.0);
+ let mag=length(k);
+ let windAlign=max(0.,dot(k/max(.001,mag),vec2f(.86,.51)));
+ let input=cfg.wind*windAlign*windAlign*smoothstep(.15,.8,mag)*(1.-smoothstep(1.8,3.,mag));
+ let transfer=(exchange(i,idx(x+1u,y))+exchange(i,idx(x+N-1u,y))+exchange(i,idx(x,y+1u))+exchange(i,idx(x,y+N-1u)))*.10;
+ let loss=cfg.breaking*smoothstep(.25,1.4,mag)*old[i]*old[i]*.16;
+ let relax=(1.-old[i])*.065;
+ next[i]=clamp(old[i]+cfg.dt*(input*.18+transfer-loss+relax),.35,2.2);
+}`});
+  const info=await module.getCompilationInfo();if(info.messages.some(m=>m.type==='error'))throw Error('Spectral energy shader: '+info.messages.filter(m=>m.type==='error').map(m=>m.message).join('; '));
+  spectralPipeline=await device.createComputePipelineAsync({layout:'auto',compute:{module,entryPoint:'evolve'}});
+  spectralGroups=[[spectralA,spectralB],[spectralB,spectralA]].map(([a,b])=>device.createBindGroup({layout:spectralPipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:a}},{binding:1,resource:{buffer:b}},{binding:2,resource:{buffer:spectralCfg}},{binding:3,resource:{buffer:h0}}]}));
+ }
  let src=a,dst=b,passes=[],uniforms=[];
  for(let axis=0;axis<2;axis++)for(let j=0;j<stages;j++){
   const cfg=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
@@ -176,16 +216,18 @@ fn main(@builtin(global_invocation_id) id:vec3u){
   }catch(e){if(scoped)device.popErrorScope().catch(()=>{});renderFault=String(e);renderFrames=0;}
  }
 
- function request(t,{power=1}={}){
+ function request(t,{power=1,wind=1,breaking=.3}={}){
   if(disposed||busy||t-lastRequest<.10)return;
-  busy=true;lastRequest=t;
+  const dt=Math.max(0,Math.min(.25,t-lastRequest));busy=true;lastRequest=t;
   try{
    // Spatial IFFT yields N² times the inverse DFT; normalize in CPU
    // readback, allowing the spectral seed to retain its natural scale.
    device.queue.writeBuffer(params,0,new Float32Array([t,Math.max(0,Math.min(5,power))*48,0,0]));
    const encoder=device.createCommandEncoder();
-   let pass=encoder.beginComputePass();
-   pass.setPipeline(evolutionPipeline);pass.setBindGroup(0,initBG);
+   let pass;
+   if(spectralPipeline){device.queue.writeBuffer(spectralCfg,0,new Float32Array([dt,Math.max(0,Math.min(2,wind)),Math.max(0,Math.min(2,breaking)),t]));pass=encoder.beginComputePass();pass.setPipeline(spectralPipeline);pass.setBindGroup(0,spectralGroups[spectralIndex]);pass.dispatchWorkgroups(n/8,n/8);pass.end();spectralIndex=1-spectralIndex;spectralUpdates++;}
+   pass=encoder.beginComputePass();
+   pass.setPipeline(evolutionPipeline);pass.setBindGroup(0,initGroups[spectralIndex]);
    pass.dispatchWorkgroups(n/8,n/8);pass.end();
    for(const bg of passes){
     pass=encoder.beginComputePass();pass.setPipeline(butterflyPipeline);
@@ -226,7 +268,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
   return Number.isFinite(result)?Math.max(-12,Math.min(12,result)):0;
  }
  function dispose(){
-  disposed=true;renderTarget=null;packBuffer?.destroy();h0.destroy();a.destroy();b.destroy();params.destroy();
+  disposed=true;renderTarget=null;packBuffer?.destroy();h0.destroy();a.destroy();b.destroy();params.destroy();spectralA.destroy();spectralB.destroy();spectralCfg.destroy();
   for(const uniform of uniforms)uniform.destroy();
   if(!busy)staging.destroy();if(ownsDevice)device.destroy();
  }
@@ -234,5 +276,5 @@ fn main(@builtin(global_invocation_id) id:vec3u){
   get validationFrames(){return verifiedFrames;},get rms(){return rms;},
   get peak(){return peak;},get imaginaryLeak(){return imaginaryLeak;},
   get frameCount(){return frameCount;},get failures(){return failures;},
-  size:n,domain,initialEnergy:energy};
+  get spectralUpdates(){return spectralUpdates;},size:n,domain,initialEnergy:energy};
 }

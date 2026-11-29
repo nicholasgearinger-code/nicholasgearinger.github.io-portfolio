@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.4 GPU photon volumetric radiance field</title>
+<title>Rift Water Lab · WebGPU 28.20.5 Directional volumetric secondary paths</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10205,6 +10205,7 @@ function setScreenShadowState(enabled){
 const volumeMarchEnabled=!new URLSearchParams(location.search).has('noVolumeMarch');
 const adaptiveSpectralVolume=!new URLSearchParams(location.search).has('oldVolumeTransport');
 const multipleVolumeScatter=!new URLSearchParams(location.search).has('singleVolumeScatter');
+const directionalVolumePaths=!new URLSearchParams(location.search).has('oldDirectionalPaths');
 const tracedVolumeSun=!new URLSearchParams(location.search).has('oldVolumeRays');
 const spatialVolumeTransport=geometryShaderEnabled&&!new URLSearchParams(location.search).has('oldSpatialVolume');
 function sampleVolumeInterface(xz){
@@ -10217,7 +10218,7 @@ function sampleVolumeInterface(xz){
  const field=a.mul(float(1).sub(fr.x)).add(b.mul(fr.x)).mul(float(1).sub(fr.y)).add(d.mul(float(1).sub(fr.x)).add(e.mul(fr.x)).mul(fr.y));
  return {field,weight:smoothstep(.04,.18,edge.x.min(edge.y)).mul(c.w)};
 }
-let volumeSpectralSigma=null,volumeWaterline=null,volumeScatterCoefficient=null;
+let volumeSpectralSigma=null,volumeWaterline=null,volumeScatterCoefficient=null,volumePathQuality=null;
 let volumeMarchControls=null,volumeMarchCamera=null,volumeMarchProjection=null,volumeMarchSteps=null,volumeMarchLightDirection=null;
 let volumeMarchActive=false,volumeMarchFault='',volumeMarchBase=null;
 function buildVolumeMarch(composed,sceneDepth){
@@ -10228,6 +10229,7 @@ function buildVolumeMarch(composed,sceneDepth){
  volumeMarchCamera=uniform(new THREE.Matrix4());
  volumeMarchProjection=uniform(new THREE.Matrix4());
  volumeMarchSteps=uniform(16,'int');
+ volumePathQuality=uniform(1,'int');
  volumeSpectralSigma=uniform(new THREE.Vector3(.12,.06,.035));
  volumeScatterCoefficient=uniform(.018);
  volumeWaterline=uniform(0);
@@ -10355,10 +10357,40 @@ function buildVolumeMarch(composed,sceneDepth){
     const phase2=phase.mul(.30).add(.70),phase3=phase.mul(.10).add(.90);
     const higher=order2.mul(phase2).add(order3.mul(phase3)).add(order4);
     const fill=(photonRadiance3D?field.radiance:field.diffuse).mul(float(.24).add(visibility.mul(.76))).mul(indirectScatterNode.clamp(0,1.5));
+    const secondary=vec3(0).toVar();
+    if(directionalVolumePaths){
+     // Deterministic directional quadrature of a second scattering event.
+     // Trace toward incident radiance, with a bounded path and spectral extinction.
+     // No frame-random jitter or temporal history: avoids ghosting and flashes.
+     If(volumePathQuality.greaterThan(0).and(wet.greaterThan(.05)).and(field.mask.greaterThan(.02)),()=>{
+      const tangent=vec3(localDirection.z,0,localDirection.x.negate()).add(vec3(.0001,0,0)).normalize();
+      const across=vec3(localDirection.y.mul(tangent.z).negate(),localDirection.z.mul(tangent.x).sub(localDirection.x.mul(tangent.z)),localDirection.y.mul(tangent.x)).normalize();
+      const pathLength=float(.65).add(localDepth.mul(.32)).min(3.5);
+      const total=vec3(0).toVar(),weightSum=float(0).toVar();
+      Loop({start:int(0),end:volumePathQuality,type:'int',condition:'<'},({i: bounce})=>{
+       const side=bounce.equal(0).select(float(1),float(-1));
+       const direction=localDirection.mul(.58).add(tangent.mul(side.mul(.66))).add(across.mul(.28)).normalize();
+       const sourcePoint=point.add(direction.mul(pathLength));
+       const source=sampleLightField(sourcePoint);
+       const sourceVisibility=solidLightVisibility(sourcePoint);
+       const midVisibility=solidLightVisibility(point.add(direction.mul(pathLength.mul(.5))));
+       const wetSource=smoothstep(.02,.3,sourcePoint.y.negate()).mul(smoothstep(0,.5,bottom.add(sourcePoint.y)));
+       const incomingMu=direction.dot(localDirection).clamp(-1,1);
+       const outgoingMu=ray.dot(direction).clamp(-1,1);
+       const lobe=float(.75).div(float(1.25).sub(incomingMu).max(.25).pow(1.5)).mul(float(.91).div(float(1.09).sub(outgoingMu.mul(.6)).max(.49).pow(1.5))).clamp(.15,2.5);
+       const incoming=source.radiance.mul(source.mask).mul(wetSource).mul(sourceVisibility).mul(midVisibility.mul(.8).add(.2));
+       const segment=vec3(1).sub(sigma.mul(pathLength).negate().exp()).mul(albedo);
+       total.addAssign(segment.mul(incoming).mul(lobe));
+       weightSum.addAssign(1);
+      });
+      secondary.assign(total.div(weightSum.max(1)).mul(albedo).mul(transport).mul(indirectScatterNode.clamp(0,1.5)).mul(vec3(.72,.96,1)).mul(.65));
+     });
+    }
     const diffuse=vec3(.72,.96,1).mul(spectral).mul(higher).mul(fill).mul(transport).mul(.85);
+    const indirectResult=directionalVolumePaths?diffuse.mul(volumePathQuality.greaterThan(0).select(float(.55),float(1))).add(secondary):diffuse;
     const direct=vec3(.72,.96,1).mul(spectral).mul(energy).mul(albedo);
     // Preserve the established first-order brightness while adding bounded diffuse energy.
-    accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(diffuse));
+    accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(indirectResult));
    }else{
     const indirect=(photonRadiance3D?field.radiance:field.diffuse).mul(scatterProbability).mul(indirectScatterNode)
      .mul(float(.32).add(visibility.mul(.35))).mul(transport).mul(.28);
@@ -10379,6 +10411,7 @@ function updateVolumeMarch(){
  const strength=underwaterActive&&causticMode==='wave'&&lightFrames>0&&!lightFault?Math.min(.24,(photoOptics?.065:.085)*volumetricStrength*underwaterBlend):0;
  volumeMarchControls.value.set(strength,(.045+.035*Math.max(0,depthAbsorption)+.025*underwaterScatter)/clarity,clarity,Math.max(0,depthAbsorption));
  volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?12:18;
+ if(volumePathQuality)volumePathQuality.value=screenScatteringQuality==='high'?2:screenScatteringQuality==='low'?0:1;
  if(volumeSpectralSigma)volumeSpectralSigma.value.set(...sharedTransportSigma());
  if(volumeScatterCoefficient)volumeScatterCoefficient.value=(atmospherePreset==='coastal'?.055:.018)/clarity;
  if(volumeWaterline)volumeWaterline.value=adaptiveSpectralVolume?sampleFinalWaterSurface(camera.position.x,camera.position.z,clockTime):0;
@@ -10397,7 +10430,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.4 volumetric fallback: '+volumeMarchFault);
+ status('28.20.5 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10829,4 +10862,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.5 -->

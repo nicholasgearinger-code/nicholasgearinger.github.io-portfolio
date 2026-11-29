@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.43.3 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.44.0 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.43.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -653,7 +653,16 @@ function updateColorProbe(t){
       opticalColor=opticalColor.mul(vec3(1).mul(float(1).sub(tropicalWeight.mul(.65))).add(lagoonGrade.mul(tropicalWeight.mul(.65))));
       // Coastal whitewater belongs to the same captured dielectric surface.
       const filmClear=float(1).sub(soft(.025,.22,tropicalDepth));
-      const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35))).mul(.64).mul(float(1).sub(filmClear.mul(.45))).mul(soft(.004,.035,tropicalDepth));
+      // Resolve bubble-film structure inside the same optical surface, not a second mesh.
+      const foamMass=lagoonColumn.y.clamp(0,.82);
+      const foamPos=oceanTSL.positionWorld.xz;
+      const foamClock=liveMicroControls?liveMicroControls.x:float(0);
+      const foamWarp=vec2(foamPos.y.mul(2.1).add(foamClock.mul(.7)).sin(),foamPos.x.mul(1.7).sub(foamClock.mul(.5)).sin()).mul(.14);
+      const foamUV=foamPos.mul(.38).add(foamWarp).add(vec2(0,foamClock.mul(.035)));
+      const bubbleFilm=foamDetailAlpha?texture(foamDetailAlpha,foamUV).g:float(.65);
+      const laceMask=soft(.28,.68,bubbleFilm);
+      const packedFoam=soft(.28,.65,foamMass);
+      const foamCoverage=foamMass.mul(1.55).mul(laceMask.mul(float(1).sub(packedFoam)).add(packedFoam)).mul(float(1).sub(fresnel.mul(.25))).mul(soft(.003,.025,tropicalDepth)).clamp(0,.94);
       opticalColor=opticalColor.mul(float(1).sub(foamCoverage)).add(vec3(.88,.94,.95).mul(foamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -4611,7 +4620,7 @@ function stepShoreHydro(t){
     a.nextRoller[k]=roller;
     // Retain surface foam during thin-film runup and drainage; generate at moving wet fronts.
     const swashZone=Math.max(0,1-nh/.28),frontFoam=swashRoller*swashZone;
-    const foamDecay=.30+.18*Math.max(0,1-nh/.012);
+    const foamDecay=.38+.30*Math.max(0,1-nh/.012);
     a.nextBreaker[k]=nh<.0008?0:Math.min(1,transport(a.breaker)*Math.exp(-dt*foamDecay)+(onset*2.6+roller*2.2+frontFoam*3.5)*dt);
     // Entrained gas is carried independently of the surface foam film.
     // Rapidly collapsing bores generate bubbles; buoyancy and drainage
@@ -7928,7 +7937,7 @@ function updateCoastalBreakers(a,t){
  const actor=walkMode&&player?player:boat;if(!actor)return;
  const cap=simTier===2?2:simTier===1?3:4;
  if(plungePool.filter(p=>p.coastal).length>=cap)return;
- let best=null,score=.008;
+ let best=null,score=.0035;
  for(let c=1;c<SHORE_COLUMNS-1;c+=2){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
   for(let j=Math.max(1,Math.floor((16.43-SHORE_INNER)/SHORE_DZ));j<SHORE_CELLS-2;j++){ 
@@ -7940,7 +7949,7 @@ function updateCoastalBreakers(a,t){
    const crest=Math.max(0,eta-Math.min(0,a.h[k-1]+a.bed[k-1])),depth=Math.max(.07,-a.bed[k]);
    const breakingRatio=2*crest/depth;
    const instability=Math.max(0,Math.min(1,(breakingRatio-.55)/.45));
-   if(u<.12||steep<.015||instability<.05)continue;
+   if(u<.08||steep<.009||instability<.035)continue;
    const rear=-a.q[k+1]/Math.max(.025,a.h[k+1]);
    const compression=Math.max(0,Math.min(.8,rear-u));
    const energy=Math.max(a.roller[k]*.8,steep)*u*Math.sqrt(h)*instability*(.65+.35*Math.min(2,froude))*(1+compression*.65);
@@ -7965,7 +7974,7 @@ function updateCoastalBreakers(a,t){
  }
  const width=Math.max(3.2,Math.min(9,(left+right+1)*130/(SHORE_COLUMNS-1)));
  const slope=2*best.x/155+1.05*.105*Math.cos(best.x*.105)+.42*.235*Math.cos(best.x*.235+1.1)+Math.max(-.25,Math.min(.25,tilt/Math.max(1,left+right))),inv=1/Math.hypot(1,slope);
- plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:Math.max(1.05,Math.min(1.65,1.05+best.h*.65)),height:Math.max(.035,Math.min(.24,best.h*.38,Math.max(.055,best.eta)*.65)),width,drive:Math.min(1,best.u*.55+best.compression*.6+best.steep*.4),shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
+ plungePool.push({active:true,coastal:true,x:best.x,z:best.z,fx:slope*inv,fz:-inv,age:0,life:Math.max(1.05,Math.min(1.65,1.05+best.h*.65)),height:Math.max(.035,Math.min(.32,best.h*.52,Math.max(.065,best.eta)*.85)),width,drive:Math.min(1,best.u*.55+best.compression*.6+best.steep*.4),shapePhase:++plungeSeed*2.399963,speed:Math.max(.65,Math.min(2.4,best.u+Math.sqrt(9.81*best.h)*.35)),hit:false});
 }
 // Compact 3D coastal reconstruction: a two-sided parametric liquid
 // sheet can fold back over itself, unlike the shallow-water heightfield.
@@ -8238,18 +8247,19 @@ function updateCoastalReconstruction(dt,t){
   const p=coastalAir[i];p.age+=dt;
   const b=sampleShoreBore(p.x,p.z,coastalReconSample);
   const ground=islandContainsWorldPoint(p.x,p.z)?beachGround(p.x,p.z):-seabedDepth(p.x,p.z);
-  if(p.age>=p.life||b.weight<.02||b.depth<.003){coastalAir.splice(i,1);continue;}
+  if(p.age>=p.life||(b.depth<.003&&p.y<=ground+.015)){coastalAir.splice(i,1);continue;}
   const surface=Math.max(ground+.004,b.height),blend=1-Math.exp(-dt*6);
   p.vx+=(b.vx-p.vx)*blend;p.vz+=(b.vz-p.vz)*blend;
   p.vy-=9.81*dt;p.x+=p.vx*dt;p.z+=p.vz*dt;p.y+=p.vy*dt;
   const landing=sampleShoreBore(p.x,p.z,coastalReconSample);
   const nextGround=islandContainsWorldPoint(p.x,p.z)?beachGround(p.x,p.z):-seabedDepth(p.x,p.z);
-  if(landing.depth<.003){coastalAir.splice(i,1);continue;}
+  if(landing.depth<.003&&p.y<=nextGround+.012){coastalAir.splice(i,1);continue;}
   const nextSurface=Math.max(nextGround+.004,landing.height);
   if(p.y<nextSurface){p.y=nextSurface+.004;p.vy=0;}
   const life=Math.max(0,1-p.age/p.life),r=p.radius*Math.sqrt(life*p.mass),film=Math.min(1,landing.depth/.16);
   if(r<.009)continue;
-  const thickness=Math.max(.001,r*(.035+.07*film));
+  const airborne=p.y>nextSurface+.025;
+  const thickness=airborne?r*.95:Math.max(.001,r*(.035+.07*film));
   coastalAirObject.position.set(p.x,Math.max(nextGround+thickness*.55,p.y),p.z);
   coastalAirObject.scale.set(r*(1.2+.4*(1-film)),thickness,r*(.85+.5*(1-film)));
   coastalAirObject.rotation.y=Math.atan2(p.vx,p.vz);coastalAirObject.updateMatrix();
@@ -8344,6 +8354,7 @@ function updatePlunges(dt,t){
     const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed+(naturalBreakers?.12*(p.spill??0)*p.height:0)+(p.coastal?.22*(p.drive||0):0)),age:0,fx:p.fx,fz:p.fz,plunge:true};
     entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);for(let n=0;n<4;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
    }
+   if(p.coastal&&foamStrength>.01){const b=sampleShoreBore(p.x,p.z,coastalReconSample);for(let k=0;k<8;k++){const side=(bubbleHash(++coastalAirSeed)-.5)*p.width*.75;seedCoastalAir(p,p.x+p.fz*side,b.height+p.height*.35,p.z-p.fx*side,Math.min(1,.5+p.drive*.5));}}
    p.hit=true;p.impactAge=p.age;
    while(entryEvents.length>12)entryEvents.shift();while(entryAirQueue.length>12)entryAirQueue.shift();
   }
@@ -9999,7 +10010,7 @@ function animateWaves(t){
    const beachT=beach?Math.max(0,Math.min(1,(20.18-(wz-coast))/3)):0;
    const opticalBlend=Math.max(bore.weight,beachT*beachT*(3-2*beachT));
    const localDepth=beach?swashContactDepth:d+(bore.depth-d)*opticalBlend;
-   if(interfaceData){const thin=Math.max(0,1-localDepth/.18);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.15+.65*thin*(.35+.65*advance))+bore.roller*.23+bore.air*.08)*bore.weight*foamStrength*(1-.65*thin*retreat));}
+   if(interfaceData){const thin=Math.max(0,1-localDepth/.18);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.30+.60*thin*(.55+.45*advance))+bore.roller*.65+bore.air*.16)*bore.weight*foamStrength*(1-.35*thin*retreat));}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
    const thinFilm=Math.max(0,1-localDepth/.20);
@@ -11341,7 +11352,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.43.3 volumetric fallback: '+volumeMarchFault);
+ status('28.44.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11778,4 +11789,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.43.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.44.0 -->

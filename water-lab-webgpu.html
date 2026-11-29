@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.32.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.33.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.32.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.33.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -370,6 +370,7 @@ const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
 const crestInstability=!new URLSearchParams(location.search).has('oldCrestInstability');
 const offshoreDetail=!new URLSearchParams(location.search).has('oldOffshoreDetail');
+const turbulentCrests=!new URLSearchParams(location.search).has('smoothCrests');
 const naturalBreakers=!new URLSearchParams(location.search).has('oldBreakerDynamics');
 const naturalWaveWhitewater=!new URLSearchParams(location.search).has('oldWaveWhitewater');
 const responsiveCeiling=!new URLSearchParams(location.search).has('oldCeilingBudget');
@@ -4876,7 +4877,7 @@ function createSeabed(){
 
 const oceanURLParams=new URLSearchParams(location.search);
 const unifiedWhitewaterSurface=!oceanURLParams.has('oldWhitewaterSurface');
-const gpuCrestReconstruction=!oceanURLParams.has('cpuCrests');
+const gpuCrestReconstruction=!oceanURLParams.has('cpuCrests')&&(!turbulentCrests||oceanURLParams.has('gpuCrests'));
 const adaptiveOceanGeometry=!oceanURLParams.has('oldOceanGeometry');
 const gpuOceanEnabled=()=>!oceanURLParams.has('cpuOcean')&&!oceanURLParams.has('safe')&&(adaptiveOceanGeometry||oceanURLParams.has('gpuOceanTest'));
 let offshoreGPU=null,offshoreGPUFault='';
@@ -4955,10 +4956,12 @@ function setupOffshoreGPU(mat,geo){
        const u=X.mul(b.x).add(Z.mul(b.y)).div(L),side=X.mul(b.y).sub(Z.mul(b.x)).div(b.z.max(.001));
        If(u.abs().lessThan(1).and(side.abs().lessThan(1)),()=>{
         const span=float(1).sub(side.mul(side));
-        const age=a.z.add(side.mul(4.3).add(c.x).sin().mul(.075).add(side.mul(8.1).sub(c.x).sin().mul(.035)).mul(span)).max(0);
+        const phaseNoise=side.mul(4.3).add(c.x).sin().mul(.075).add(side.mul(8.1).sub(c.x).sin().mul(.035));
+        const age=a.z.add((turbulentCrests?phaseNoise.add(side.mul(13.7).add(a.z.mul(4.2)).add(c.x).sin().mul(.022)):phaseNoise).mul(span)).max(0);
         const smooth=v=>{const q=v.clamp(0,1);return q.mul(q).mul(float(3).sub(q.mul(2)));};
         const env=float(1).sub(u.mul(u)).pow(2).mul(span.pow(2)).mul(smooth(age.div(.30))).mul(smooth(float(1).sub(age).div(.32)));
-        const root=side.mul(3.4).add(c.x).sin().mul(.055).sub(.16);
+        const baseRoot=side.mul(3.4).add(c.x).sin().mul(.055).sub(.16);
+        const root=turbulentCrests?baseRoot.add(side.mul(7.3).sub(a.z.mul(2)).add(c.x).sin().mul(.035)):baseRoot;
         const bell=u.sub(root).div(.34).pow(2).negate().exp();
         const flight=age.sub(.32).max(0).mul(b.w),speed=H.mul(9.81).sqrt(),spill=c.y;
         const travel=H.mul(float(1.9).sub(spill.mul(.65))).min(speed.mul(float(.72).sub(spill.mul(.24))).mul(flight));
@@ -4967,9 +4970,10 @@ function setupOffshoreGPU(mat,geo){
         const shoulder=H.mul(u.add(.36).pow(2).div(-.23).exp().mul(.82).add(.18));
         const drop=H.mul(.38).mul(smooth(u.sub(root).div(.47))).mul(roll);
         const support=c.z.greaterThan(.5).select(float(1),gate);
+        const breakup=turbulentCrests?float(1).add(roll.mul(span).mul(side.mul(6.7).add(u.mul(2.1)).sub(a.z.mul(4)).add(c.x).sin().mul(.16).add(side.mul(11.3).sub(u.mul(3.2)).add(a.z.mul(6)).sub(c.x).sin().mul(.08)))):float(1);
         const forward=travel.add(H.mul(.88).mul(roll)).mul(bell).mul(env).mul(roll).mul(c.z.mul(.55).add(.75)).mul(float(1).sub(spill.mul(.38))).mul(c.w).mul(support);
         const up=shoulder.mul(float(1).sub(roll.mul(.65).mul(bell))).add(roll.mul(tip.max(0)).mul(bell)).sub(drop).max(H.mul(-.12)).mul(env).mul(c.z.mul(.40).add(.52)).mul(c.w).mul(support);
-        pos.addAssign(vec3(b.x.mul(forward),up,b.y.mul(forward)));
+        pos.addAssign(vec3(b.x.mul(forward.mul(breakup)),up.mul(breakup),b.y.mul(forward.mul(breakup))));
        });
       });
      }
@@ -7643,11 +7647,11 @@ function crestFold(along,side,p,out){
  if(Math.abs(along)>=L||Math.abs(side)>=half)return false;
  const u=along/L,s=side/half,span=1-s*s;
  const smooth=v=>{v=Math.max(0,Math.min(1,v));return v*v*(3-2*v);};
- const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0)))*span;
+ const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0))+(turbulentCrests?.022*Math.sin(s*13.7+a*4.2+(p.shapePhase||0)):0))*span;
  const localAge=Math.max(0,a+phaseOffset),rise=smooth(localAge/.30),fall=smooth((1-localAge)/.32);
  const spill=naturalBreakers?(p.spill??0):0;
  const envelope=(1-u*u)**2*span*span*rise*fall;
- const root=-.16+.055*Math.sin(s*3.4+(p.shapePhase||0));
+ const root=-.16+.055*Math.sin(s*3.4+(p.shapePhase||0))+(turbulentCrests?.035*Math.sin(s*7.3-a*2+(p.shapePhase||0)):0);
  const q=(u-root)/.34,bell=Math.exp(-q*q);
  const flight=Math.max(0,(localAge-.32)*p.life),speed=Math.sqrt(9.81*H);
  const travel=Math.min(H*(1.9-.65*spill),speed*(.72-.24*spill)*flight);
@@ -7660,8 +7664,9 @@ function crestFold(along,side,p,out){
  const jet=travel*bell+H*.88*roll*bell;
  const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*(naturalBreakers?5.5:4)):1;
  const coastal=p.coastal?1:0;
- out.forward=jet*envelope*roll*(.75+.55*coastal)*(1-.38*spill)*residual;
- out.up=Math.max(-H*.12,shoulder*(1-roll*.65*bell)+roll*Math.max(0,tipHeight)*bell-drop)*envelope*(.52+.40*coastal)*residual;
+ const breakup=turbulentCrests?1+roll*span*(.16*Math.sin(s*6.7+u*2.1-a*4+(p.shapePhase||0))+.08*Math.sin(s*11.3-u*3.2+a*6-(p.shapePhase||0))):1;
+ out.forward=jet*envelope*roll*(.75+.55*coastal)*(1-.38*spill)*residual*breakup;
+ out.up=Math.max(-H*.12,shoulder*(1-roll*.65*bell)+roll*Math.max(0,tipHeight)*bell-drop)*envelope*(.52+.40*coastal)*residual*breakup;
  return true;
 }
 const crestOffset={forward:0,up:0};
@@ -7712,7 +7717,7 @@ function crestFoamSource(x,z){
   const width=.62+.40*Math.max(0,(a-.55)/.45);
   const ridge=Math.exp(-(((along-lip)/width)**2));
   const collapse=naturalBreakers?(p.hit?Math.exp(-Math.max(0,p.age-p.impactAge)*1.9)*Math.exp(-(((along-lip-.48)/(1.0+.4*(p.spill??0)))**2)):0):a>.65?Math.exp(-(((along-lip-.38)/.85)**2))*Math.min(1,(a-.65)*5):0;
-  const irregular=.78+.15*Math.sin(side*3.7+p.shapePhase)+.07*Math.sin(side*8.3-p.shapePhase);
+  const irregular=turbulentCrests?Math.max(.15,.72+.21*Math.sin(side*3.7+p.shapePhase)+.13*Math.sin(side*8.3-p.shapePhase+a*4)):.78+.15*Math.sin(side*3.7+p.shapePhase)+.07*Math.sin(side*8.3-p.shapePhase);
   total+=crestFoamPhase(a)*span*span*irregular*(ridge*(naturalBreakers?.72:.95)+collapse*(naturalBreakers?1.15:.65))*Math.min(1,p.height);
  }
  return Math.min(1.4,total*breakingIntensity*whitecapIntensity);
@@ -7728,7 +7733,7 @@ function emitCrestParcels(p,t){
   if(!crestFold(along,side,p,crestFoamScratch))continue;
   const forward=along+crestFoamScratch.forward;
   const x=p.x+p.fx*forward+p.fz*side,z=p.z+p.fz*forward-p.fx*side;
-  const strength=phase*Math.min(1,p.height)*foamStrength*breakingIntensity*whitecapIntensity;
+  const strength=phase*Math.min(1,p.height)*foamStrength*breakingIntensity*whitecapIntensity*(turbulentCrests?(.65+.35*Math.min(1,Math.abs(crestFoamScratch.forward)/Math.max(.08,p.height)*2)):1);
   spawnFoamParcel(x,z,strength,p.fx*p.speed*.5,p.fz*p.speed*.5);
   crestFoamCount++;
   if(a>.48&&a<.82&&j===0&&strength>.25)emitWhitewater(x,z,t,strength*.7,p.fx,p.fz);
@@ -9609,7 +9614,7 @@ function animateWaves(t){
   // Keep collision-corrected CPU positions near the hull and coast. GPU reconstructs only safe offshore crests.
   if(gpuFold&&folded&&wave.shoreDistance>70&&Math.hypot(px,pz)>4){arr[i]=px+wave.dx;arr[i+1]=waterY;arr[i+2]=pz+wave.dz;crestGate[i/3]=fade;}
   const clipped=hullClipSurface(arr,i,bx,bz);if(clipped)hullClipCount++;
-  deformationWeights[i/3]=Math.min(1,Math.max(folded?.85:0,clipped?.65:0,Math.abs(liquidLift)*8));
+  deformationWeights[i/3]=Math.min(1,Math.max(folded?(turbulentCrests?1:.85):0,clipped?.65:0,Math.abs(liquidLift)*8));
   // Local crest highlights follow the same pressure field; no fake
   // particle sprites or V-shaped lines.
   let wakeSlopeX=0,wakeSlopeZ=0;
@@ -10902,7 +10907,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.32.0 volumetric fallback: '+volumeMarchFault);
+ status('28.33.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11337,4 +11342,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.32.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.33.0 -->

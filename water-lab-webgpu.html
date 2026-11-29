@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.42.0 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.42.1 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.42.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.42.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -572,7 +572,7 @@ function updateColorProbe(t){
       // short-path forward lobe for illuminated, thin wave faces.
       const thin=opticalPath.mul(-.32).exp().mul(float(1).sub(opticalPath.mul(-1.6).exp()));
       const deep=soft(3,22,opticalPath);
-      const scatterTint=vec3(.018,.22,.27).mul(float(1).sub(deep)).add(vec3(.008,.075,.17).mul(deep));
+      const scatterTint=vec3(.008,.28,.32).mul(float(1).sub(deep)).add(vec3(.008,.075,.17).mul(deep));
       let waterRadiance=scatterTint.mul(vec3(1).sub(trans)).mul(facingSun.mul(.38).add(.62)).add(vec3(.025,.22,.17).mul(thin).mul(forward.mul(.8).add(.2)).mul(facingSun).mul(float(1).sub(lagoonShallow.mul(.75))));
       if(waveIlluminationEnabled){
        // Finite-column single scattering: sunlight attenuates on entry and
@@ -643,7 +643,7 @@ function updateColorProbe(t){
       }
       let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(unifiedOpticalComposite?float(1):faceVisibility));
       // Coastal whitewater belongs to the same captured dielectric surface.
-      const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35)));
+      const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35))).mul(.78);
       opticalColor=opticalColor.mul(float(1).sub(foamCoverage)).add(vec3(.88,.94,.95).mul(foamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -1988,14 +1988,14 @@ const WATER_IOR=1.333;
 const WATER_F0=((WATER_IOR-1)/(WATER_IOR+1))**2;
 let localOpticalUniforms=null,localOpticsKey='';
 function waterOpticalProfile(){
- const deep=opticalMode==='deep',distance=Math.max(.35,(deep?9.5:16.5)*Math.max(.45,waterClarity));
- const reference=deep?[.18,.46,.82]:[.46,.78,.94];
+ const deep=opticalMode==='deep',distance=Math.max(.35,(deep?11.5:18.5)*Math.max(.45,waterClarity));
+ const reference=deep?[.16,.48,.82]:[.55,.86,.95];
  return {reference,distance,sigma:reference.map(v=>-Math.log(v)/distance),env:(reflectionMode==='enhanced'?1.12+surfaceGlitter*.56:.75+surfaceGlitter*.55)*reflectionStrength};
 }
 // Shared effective extinction: absorption from the selected water profile plus scattering.
 function sharedTransportSigma(){
  const p=waterOpticalProfile();
- const scatter=(atmospherePreset==='coastal'?.055:.018)/Math.max(.4,waterClarity);
+ const scatter=(atmospherePreset==='coastal'?.032:.012)/Math.max(.4,waterClarity);
  return p.sigma.map(v=>v+scatter);
 }
 function waterFilmColor(path,profile){
@@ -9772,9 +9772,10 @@ function oceanSpectralTint(x,z,h,sx,sz,out,i){
  const u=path*128/12,j=Math.min(127,Math.floor(u)),f=u-j,k=j*3;
  const r=spectralLUT[k]*(1-f)+spectralLUT[k+3]*f,g=spectralLUT[k+1]*(1-f)+spectralLUT[k+4]*f,b=spectralLUT[k+2]*(1-f)+spectralLUT[k+5]*f;
  const bottomReturn=1/(1+depth*.075);
- const R=.058+.085*r+.018*bottomReturn;
- const G=.175+.145*g+.035*bottomReturn;
- const B=.27+.235*b+.012*bottomReturn;
+ const shallow=Math.max(0,Math.min(1,1-depth/4.5));
+ const R=.042+.078*r+.020*bottomReturn+.010*shallow;
+ const G=.185+.165*g+.050*bottomReturn+.040*shallow;
+ const B=.315+.255*b+.020*bottomReturn+.055*shallow;
  const glow=Math.min(.23,crest*backlight*subsurfaceLight*.48)*(1-.42*shade);
  const troughShade=1-.17*trough;
  out[i]=Math.min(1,R*(1-shade)*troughShade+glow*.035+direct*.012);
@@ -9837,11 +9838,11 @@ function applyShallowBottomReturn(x,z,t,b,out,i){
  const turbidity=Math.min(.9,b.air*.6+b.foam*.5);
  const ray=Math.max(.23,Math.abs(camera.position.y-b.height)/Math.max(.01,Math.hypot(camera.position.x-x,camera.position.y-b.height,camera.position.z-z)));
  const path=d*(1+1/Math.sqrt(1-(1-ray*ray)/(1.333*1.333)));
- const w=fade*fade*(3-2*fade)*edge*b.weight*dry*(1-turbidity)*(.88-.55*underwaterBlend);
+ const w=fade*fade*(3-2*fade)*edge*b.weight*dry*(1-turbidity)*(.98-.45*underwaterBlend);
  const v=Math.max(0,Math.min(1,(off-.18)/20));
  const grain=.94+.035*Math.sin(x*.83+v*27)+.025*Math.sin(z*1.7+x*.53);
  const light=shadowReady?.75+.25*shadowSample(shadowField,x,z,1):1;
- const r=.76*grain*light*Math.exp(-path*.28),g=.65*grain*light*Math.exp(-path*.10),blue=.43*grain*light*Math.exp(-path*.045);
+ const r=.82*grain*light*Math.exp(-path*.24),g=.76*grain*light*Math.exp(-path*.095),blue=.56*grain*light*Math.exp(-path*.050);
  out[i]+=(r-out[i])*w;out[i+1]+=(g-out[i+1])*w;out[i+2]+=(blue-out[i+2])*w;
 }
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
@@ -9859,7 +9860,7 @@ function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  const perforation=.28+.72*lace;
  const f=Math.max(0,Math.min(1,b.foam*foamStrength*(naturalWaveWhitewater?1.65:1.6)+swash*2.1+b.roller*.28-grain*(naturalWaveWhitewater?.40-.33*thin:.38)));
  const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
- const white=Math.min(.64+.24*thin,1-Math.exp(-f*(1.7+thin*.9)-gas*.30))*b.weight*Math.min(1,b.depth/.002)*(1-thin*.52*(1-perforation));
+ const white=Math.min(.50+.18*thin,1-Math.exp(-f*(1.45+thin*.55)-gas*.22))*b.weight*Math.min(1,b.depth/.0018)*(1-thin*.34*(1-perforation));
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
 }
 function animateWaves(t){
@@ -11291,7 +11292,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.42.0 volumetric fallback: '+volumeMarchFault);
+ status('28.42.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11726,4 +11727,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.42.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.42.1 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.7 GPU multi-bounce radiance propagation</title>
+<title>Rift Water Lab · WebGPU 28.20.8 Spectral volumetric global illumination</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.8</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2438,6 +2438,7 @@ function buildUnderwaterScene(){
 }
 // Refine the same bounded light volume, concentrating vertical samples
 // near the surface. Low-resolution comparison remains available by URL.
+const spectralRadiance=!new URLSearchParams(location.search).has('noSpectralRadiance');
 const radianceBounces=!new URLSearchParams(location.search).has('noRadianceBounces');
 const directionalRadianceCache=!new URLSearchParams(location.search).has('noDirectionalCache');
 const photonRadiance3D=!new URLSearchParams(location.search).has('oldRadianceField');
@@ -2449,7 +2450,7 @@ const LIGHT_ROW_BYTES=LIGHT_N*4,LIGHT_COPY_ROW=Math.ceil(LIGHT_ROW_BYTES/256)*25
 const LIGHT_COPY_BYTES=LIGHT_COPY_ROW*LIGHT_N*LIGHT_LAYERS;
 let indirectScatterStrength=new URLSearchParams(location.search).has('noIndirectScatter')?0:.65;
 let indirectScatterNode=null;
-let directionalAtlas=null,directionalPixels=null;
+let directionalAtlas=null,directionalPixels=null,spectralAtlas=null,spectralPixels=null;
 let lightAtlas=null,lightPixels=null,lightControls=null,lightGPU=null,lightStarting=false,lightFault='',lightFrames=0;
 const lightFieldEnabled=!new URLSearchParams(location.search).has('noLightField');
 function initLightAtlas(){
@@ -2464,6 +2465,7 @@ function initLightAtlas(){
   directionalAtlas.minFilter=directionalAtlas.magFilter=THREE.LinearFilter;
   directionalAtlas.generateMipmaps=false;directionalAtlas.needsUpdate=true;
  }
+ if(directionalRadianceCache&&spectralRadiance){spectralPixels=new Uint8Array(LIGHT_BYTES);spectralAtlas=new THREE.DataTexture(spectralPixels,LIGHT_N,LIGHT_N*LIGHT_LAYERS,THREE.RGBAFormat);spectralAtlas.minFilter=spectralAtlas.magFilter=THREE.LinearFilter;spectralAtlas.generateMipmaps=false;spectralAtlas.needsUpdate=true;}
  lightControls=oceanTSL.uniform(new THREE.Vector4(0,0,64,0));
  indirectScatterNode=oceanTSL.uniform(0);
 }
@@ -2493,7 +2495,9 @@ function sampleLightField(position){
   const db=texture(directionalAtlas,vec2(px.x.div(LIGHT_N),px.y.add(hi.mul(LIGHT_N)).div(LIGHT_N*LIGHT_LAYERS)));
   directional=da.add(db.sub(da).mul(layer.sub(lo)));
  }
- return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,radiance,directional,finePhoton:finePhoton.mul(focusFade)};
+ let spectral=null;
+ if(spectralAtlas){const sa=texture(spectralAtlas,vec2(px.x.div(LIGHT_N),px.y.add(lo.mul(LIGHT_N)).div(LIGHT_N*LIGHT_LAYERS)));const sb=texture(spectralAtlas,vec2(px.x.div(LIGHT_N),px.y.add(hi.mul(LIGHT_N)).div(LIGHT_N*LIGHT_LAYERS)));spectral=sa.rgb.add(sb.rgb.sub(sa.rgb).mul(layer.sub(lo)));}
+ return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,radiance,directional,spectral,finePhoton:finePhoton.mul(focusFade)};
 }
 // A small orthographic optical blocker atlas. Each texel stores the highest
 // solid intersection along the mean refracted sunlight direction.
@@ -3100,6 +3104,7 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
    packed|=u32(round(255.0*clamp(lobe,0.0,1.0)))<<(j*8u);
   }
   result[k+N*N*${LIGHT_LAYERS}u]=packed;
+  if(${spectralRadiance?'true':'false'}){result[k+2u*N*N*${LIGHT_LAYERS}u]=0u;}
  }
 }
 `;
@@ -3154,6 +3159,43 @@ fn propagate(@builtin(global_invocation_id) id:vec3u){
 }
 `;
 }
+function spectralPropagationCode(){
+ return `
+const N:u32=${LIGHT_N}u;
+const L:u32=${LIGHT_LAYERS}u;
+const V:u32=N*N*L;
+@group(0) @binding(0) var<storage,read> seed:array<u32>;
+@group(0) @binding(1) var<storage,read> previous:array<u32>;
+@group(0) @binding(2) var<storage,read_write> next:array<u32>;
+@group(0) @binding(3) var<storage,read> p:array<f32>;
+@group(0) @binding(4) var<storage,read> optics:array<f32>;
+fn rgb(v:u32)->vec3f{return vec3f(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u))/255.0;}
+fn support(k:u32)->f32{return f32(seed[k]>>24u)/255.0;}
+fn pack(v:vec3f)->u32{let q=vec3u(round(clamp(v,vec3f(0.0),vec3f(1.0))*255.0));return q.x|(q.y<<8u)|(q.z<<16u)|0xff000000u;}
+@compute @workgroup_size(8,8,1)
+fn propagate(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=N||id.y>=N||id.z>=L){return;}
+ let k=id.z*N*N+id.y*N+id.x;
+ if(support(k)<0.012){next[k]=0u;return;}
+ let depths=array<f32,${LIGHT_LAYERS}>(${LIGHT_DEPTHS.map(v=>Number.isInteger(v)?v.toFixed(1):String(v)).join(',')});
+ let sigma=max(vec3f(optics[0],optics[1],optics[2]),vec3f(0.001));
+ let albedo=clamp(vec3f(optics[3])/sigma,vec3f(0.0),vec3f(0.95));
+ let cell=max(0.1,p[3]/f32(N));
+ let local=seed[V+k];let energy=(dot(rgb(local),vec3f(1.0))+f32(local>>24u)/255.0)*0.25;
+ let source=vec3f(energy)*exp(-sigma*depths[id.z])*albedo*0.35;
+ var incoming=vec3f(0.0);
+ let dirs=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,1),vec2i(0,-1));
+ for(var j=0u;j<4u;j++){
+  let xy=vec2i(id.xy)+dirs[j];if(any(xy<vec2i(0))||any(xy>=vec2i(i32(N)))){continue;}
+  let n=id.z*N*N+u32(xy.y)*N+u32(xy.x);
+  incoming+=rgb(previous[n])*exp(-sigma*cell)*smoothstep(0.012,0.07,support(n));
+ }
+ if(id.z>0u){let n=k-N*N;incoming+=rgb(previous[n])*exp(-sigma*(depths[id.z]-depths[id.z-1u]))*smoothstep(0.012,0.07,support(n));}
+ if(id.z+1u<L){let n=k+N*N;incoming+=rgb(previous[n])*exp(-sigma*(depths[id.z+1u]-depths[id.z]))*smoothstep(0.012,0.07,support(n));}
+ next[k]=pack(source+incoming*(1.0/6.0)*albedo*0.55);
+}
+`;
+}
 async function initLightGPU(f){
  if(!lightAtlas||lightGPU||lightStarting||lightFault)return;
  lightStarting=true;
@@ -3165,8 +3207,8 @@ async function initLightGPU(f){
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
   const energy=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-  const result=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
-  const stage=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+  const result=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?(spectralRadiance?3:2):1),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
+  const stage=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?(spectralRadiance?3:2):1),usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
   const params=d.createBuffer({size:84*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   const group=d.createBindGroup({layout,entries:[params,f.fft,energy,result,f.geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
   let propagation=null;
@@ -3181,6 +3223,19 @@ async function initLightGPU(f){
     const bind=(prev,next)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[result,prev,next,params].map((buffer,binding)=>({binding,resource:{buffer}}))});
     propagation={pipeline,a,b,ab:bind(a,b),ba:bind(b,a)};
    }catch(e){console.warn('Radiance propagation unavailable; using directional cache',e);}
+  }
+  let spectralGPU=null;
+  if(spectralAtlas){
+   try{
+    const sm=d.createShaderModule({code:spectralPropagationCode()});
+    const si=await sm.getCompilationInfo();if(si.messages.some(v=>v.type==='error'))throw Error(si.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
+    const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:sm,entryPoint:'propagate'}});
+    const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST;
+    const a=d.createBuffer({size:LIGHT_BYTES,usage}),b=d.createBuffer({size:LIGHT_BYTES,usage});
+    const optics=d.createBuffer({size:32,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+    const bind=(prev,next)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[result,prev,next,params,optics].map((buffer,binding)=>({binding,resource:{buffer}}))});
+    spectralGPU={pipeline,a,b,optics,ab:bind(a,b),ba:bind(b,a)};
+   }catch(e){console.warn('Spectral propagation fallback',e);}
   }
   let native=null;
   if(LIGHT_DIRECT&&rendererGPUDevice()===d){
@@ -3198,9 +3253,11 @@ async function initLightGPU(f){
    }catch(e){console.warn('Directional cache native texture fallback',e);}
    if(!directionalNative)native=null;
   }
+  let spectralNative=null;
+  if(native&&spectralAtlas){try{await renderer.initTexture(spectralAtlas);const candidate=renderer.backend.get(spectralAtlas)?.texture;if(candidate&&candidate.format==='rgba8unorm'&&(candidate.usage&GPUTextureUsage.COPY_DST)&&candidate.width===LIGHT_N&&candidate.height===LIGHT_N*LIGHT_LAYERS)spectralNative=candidate;}catch(e){console.warn('Spectral cache native fallback',e);}if(!spectralNative)native=null;}
   // Coarse 96-wide mode requires padded rows for WebGPU buffer-to-texture copies.
   const padded=native&&LIGHT_COPY_ROW!==LIGHT_ROW_BYTES?d.createBuffer({size:LIGHT_COPY_BYTES,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC}):null;
-  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,directionalNative,padded,propagation,directFrames:0};
+  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,directionalNative,spectralNative,padded,propagation,spectralGPU,directFrames:0};
  }catch(e){lightFault=String(e?.message||e);console.warn('3D light field fallback',e);}
  finally{lightStarting=false;}
 }
@@ -3233,11 +3290,19 @@ function dispatchLightGPU(f,t,cx,cz,width){
    }
    enc.copyBufferToBuffer(bounces%2?q.b:q.a,0,g.result,LIGHT_BYTES,LIGHT_BYTES);
   }
+  if(g.spectralGPU&&underwaterActive&&screenScatteringQuality!=='low'){
+   const q=g.spectralGPU,iterations=screenScatteringQuality==='high'?3:2;
+   const sigma=sharedTransportSigma(),scatter=(atmospherePreset==='coastal'?.055:.018)/Math.max(.4,waterClarity);
+   d.queue.writeBuffer(q.optics,0,new Float32Array([...sigma,scatter,0,0,0,0]));
+   enc.clearBuffer(q.a);
+   for(let j=0;j<iterations;j++){pass=enc.beginComputePass();pass.setPipeline(q.pipeline);pass.setBindGroup(0,j%2?q.ba:q.ab);pass.dispatchWorkgroups(Math.ceil(LIGHT_N/8),Math.ceil(LIGHT_N/8),LIGHT_LAYERS);pass.end();}
+   enc.copyBufferToBuffer(iterations%2?q.b:q.a,0,g.result,2*LIGHT_BYTES,LIGHT_BYTES);
+  }
   // Same device, same queue: publish the atlas directly to the sampled texture.
   // No mapping, CPU copy, or texture re-upload on the resident path.
   if(g.native){
    const current=renderer.backend.get(lightAtlas)?.texture;
-   if(current!==g.native||(directionalAtlas&&renderer.backend.get(directionalAtlas)?.texture!==g.directionalNative)){g.native=null;}
+   if(current!==g.native||(directionalAtlas&&renderer.backend.get(directionalAtlas)?.texture!==g.directionalNative)||(spectralAtlas&&renderer.backend.get(spectralAtlas)?.texture!==g.spectralNative)){g.native=null;}
   }
   if(g.native){
    let source=g.result;
@@ -3251,6 +3316,7 @@ function dispatchLightGPU(f,t,cx,cz,width){
     if(g.padded){for(let row=0;row<LIGHT_N*LIGHT_LAYERS;row++)enc.copyBufferToBuffer(g.result,LIGHT_BYTES+row*LIGHT_ROW_BYTES,g.padded,row*LIGHT_COPY_ROW,LIGHT_ROW_BYTES);cacheSource=g.padded;offset=0;}
     enc.copyBufferToTexture({buffer:cacheSource,offset,bytesPerRow:LIGHT_COPY_ROW,rowsPerImage:LIGHT_N*LIGHT_LAYERS},{texture:g.directionalNative},{width:LIGHT_N,height:LIGHT_N*LIGHT_LAYERS,depthOrArrayLayers:1});
    }
+   if(spectralAtlas&&g.spectralNative){let source=g.result,offset=2*LIGHT_BYTES;if(g.padded){for(let row=0;row<LIGHT_N*LIGHT_LAYERS;row++)enc.copyBufferToBuffer(g.result,2*LIGHT_BYTES+row*LIGHT_ROW_BYTES,g.padded,row*LIGHT_COPY_ROW,LIGHT_ROW_BYTES);source=g.padded;offset=0;}enc.copyBufferToTexture({buffer:source,offset,bytesPerRow:LIGHT_COPY_ROW,rowsPerImage:LIGHT_N*LIGHT_LAYERS},{texture:g.spectralNative},{width:LIGHT_N,height:LIGHT_N*LIGHT_LAYERS,depthOrArrayLayers:1});}
    d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
    const validation=d.popErrorScope();scoped=false;
    // Queue ordering makes the atlas and its world origin visible together.
@@ -3263,7 +3329,7 @@ function dispatchLightGPU(f,t,cx,cz,width){
    }).finally(()=>{g.pending=false;});
    return;
   }
-  enc.copyBufferToBuffer(g.result,0,g.stage,0,LIGHT_BYTES*(directionalRadianceCache?2:1));d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
+  enc.copyBufferToBuffer(g.result,0,g.stage,0,LIGHT_BYTES*(directionalRadianceCache?(spectralRadiance?3:2):1));d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
   const validation=d.popErrorScope();scoped=false;
   Promise.allSettled([validation,g.stage.mapAsync(GPUMapMode.READ)]).then(results=>{
    if(results[1].status==='rejected')throw results[1].reason;
@@ -3272,7 +3338,8 @@ function dispatchLightGPU(f,t,cx,cz,width){
     if(results[0].value)throw results[0].value;
     if(lightGPU===g&&causticMode==='wave'){
      const mapped=new Uint8Array(g.stage.getMappedRange());lightPixels.set(mapped.subarray(0,LIGHT_BYTES));lightAtlas.needsUpdate=true;
-     if(directionalAtlas){directionalPixels.set(mapped.subarray(LIGHT_BYTES));directionalAtlas.needsUpdate=true;}
+     if(directionalAtlas){directionalPixels.set(mapped.subarray(LIGHT_BYTES,2*LIGHT_BYTES));directionalAtlas.needsUpdate=true;}
+     if(spectralAtlas){spectralPixels.set(mapped.subarray(2*LIGHT_BYTES));spectralAtlas.needsUpdate=true;}
      lightControls.value.set(cx,cz,width,1);lightFrames++;
     }
    }finally{g.stage.unmap();}
@@ -10526,10 +10593,11 @@ function buildVolumeMarch(composed,sceneDepth){
      });
     }
     const diffuse=vec3(.72,.96,1).mul(spectral).mul(higher).mul(fill).mul(transport).mul(.85);
+    const spectralBounce=field.spectral?field.spectral.mul(transport).mul(albedo).mul(indirectScatterNode.clamp(0,1.5)).mul(.35):vec3(0);
     const indirectResult=directionalVolumePaths?diffuse.mul(volumePathQuality.greaterThan(0).select(float(.55),float(1))).add(secondary):diffuse;
     const direct=vec3(.72,.96,1).mul(spectral).mul(energy).mul(albedo);
     // Preserve the established first-order brightness while adding bounded diffuse energy.
-    accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(indirectResult));
+    accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(indirectResult).add(spectralBounce));
    }else{
     const indirect=(photonRadiance3D?field.radiance:field.diffuse).mul(scatterProbability).mul(indirectScatterNode)
      .mul(float(.32).add(visibility.mul(.35))).mul(transport).mul(.28);
@@ -10569,7 +10637,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.7 volumetric fallback: '+volumeMarchFault);
+ status('28.20.8 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11001,4 +11069,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.8 -->

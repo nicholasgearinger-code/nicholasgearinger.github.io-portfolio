@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.3 Curvature and captured environment optics</title>
+<title>Rift Water Lab · WebGPU 28.19.4 Local scene reflections</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.4</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -289,6 +289,33 @@ let surfaceDetail=.90,surfaceGlitter=1.0,fineRipple=.45,reflectionMode='enhanced
 let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
+const localSceneReflection=!new URLSearchParams(location.search).has('noSceneReflection');
+let surfaceMirror=null,surfaceMirrorCamera=null,surfaceMirrorMatrix=null,surfaceMirrorWeight=null,surfaceMirrorLast=-100,surfaceMirrorFault=false;
+function setupSurfaceMirror(){
+ if(!localSceneReflection||surfaceMirror||surfaceMirrorFault||!oceanTSL)return;
+ try{surfaceMirror=new THREE.RenderTarget(384,216,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});surfaceMirrorCamera=new THREE.PerspectiveCamera();surfaceMirrorMatrix=oceanTSL.uniform(new THREE.Matrix4());surfaceMirrorWeight=oceanTSL.uniform(0);}catch(e){surfaceMirrorFault=true;console.warn('Surface mirror fallback',e);}
+}
+function updateSurfaceMirror(t){
+ if(!surfaceMirrorWeight)return;
+ if(surfaceMirrorFault||underwaterBlend>.08||reflectionMode!=='enhanced'||!boat){surfaceMirrorWeight.value=0;return;}
+ if(t-surfaceMirrorLast<(simTier===2?.25:simTier===1?.17:.12))return;
+ const previous=renderer.getRenderTarget(),hidden=[],shadow=mainSun?.shadow?.autoUpdate,shadowAuto=renderer.shadowMap?.autoUpdate;
+ try{
+  const plane=0;camera.updateMatrixWorld(true);surfaceMirrorCamera.copy(camera,false);
+  surfaceMirrorCamera.position.y=2*plane-camera.position.y;
+  const direction=camera.getWorldDirection(new THREE.Vector3());direction.y=-direction.y;
+  const up=new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion);up.y=-up.y;
+  surfaceMirrorCamera.up.copy(up);surfaceMirrorCamera.lookAt(surfaceMirrorCamera.position.clone().add(direction));surfaceMirrorCamera.updateMatrixWorld(true);surfaceMirrorCamera.updateProjectionMatrix();
+  const w=simTier===2?256:simTier===1?320:384,h=Math.max(96,Math.round(w/camera.aspect));
+  if(surfaceMirror.width!==w||surfaceMirror.height!==h)surfaceMirror.setSize(w,h);
+  for(const obj of scene.children){if(obj.visible&&!obj.isLight&&!obj.isCamera&&obj!==boat&&obj!==skyDome&&!obj.userData.surfaceReflectionObject){hidden.push(obj);obj.visible=false;}}
+  if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;
+  renderer.setRenderTarget(surfaceMirror);renderer.clear();const pending=renderer.render(scene,surfaceMirrorCamera);
+  if(pending?.catch)pending.catch(e=>{surfaceMirrorFault=true;surfaceMirrorWeight.value=0;console.warn('Surface reflection rejected',e);});
+  surfaceMirrorMatrix.value.multiplyMatrices(surfaceMirrorCamera.projectionMatrix,surfaceMirrorCamera.matrixWorldInverse);surfaceMirrorWeight.value=1;surfaceMirrorLast=t;
+ }catch(e){surfaceMirrorFault=true;surfaceMirrorWeight.value=0;console.warn('Surface reflection fallback',e);}
+ finally{renderer.setRenderTarget(previous);for(const obj of hidden)obj.visible=true;if(renderer.shadowMap&&shadowAuto!==undefined)renderer.shadowMap.autoUpdate=shadowAuto;if(mainSun?.shadow&&shadow!==undefined)mainSun.shadow.autoUpdate=shadow;}
+}
 // Stage 1: independent scene-color capture. No changes to the ocean material.
 const liveOpticsTest=!new URLSearchParams(location.search).has('legacyOptics')&&!new URLSearchParams(location.search).has('captureColor')&&!new URLSearchParams(location.search).has('transmissionProbe');
 const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has('captureColor');
@@ -423,6 +450,7 @@ function updateColorProbe(t){
       spectralProbeMaterial.toneMapped=false;
       // Experimental optical preview: depth-validated screen-space refraction.
       const {vec2,normalView,frontFacing}=oceanTSL;
+      setupSurfaceMirror();
       refractionProbeMaterial=new THREE.MeshBasicNodeMaterial({side:THREE.DoubleSide});
       if(waterNearMaterial.positionNode)refractionProbeMaterial.positionNode=waterNearMaterial.positionNode;
       const screen=oceanTSL.screenUV;
@@ -522,6 +550,15 @@ function updateColorProbe(t){
        const aboveSky=sky.mul(float(1).sub(cloud)).add(cloudColor.mul(cloud));
        const below=R.y.negate().mul(5).clamp(0,1);
        reflectedSky=aboveSky.mul(float(1).sub(below)).add(vec3(.025,.13,.18).mul(below));
+      }
+      if(localSceneReflection&&surfaceMirror&&surfaceMirrorMatrix&&surfaceMirrorWeight){
+       const clip=surfaceMirrorMatrix.mul(oceanTSL.vec4(oceanTSL.positionWorld,1));
+       const projected=clip.xy.div(clip.w.max(.001));
+       const uv=vec2(projected.x.mul(.5).add(.5),float(.5).sub(projected.y.mul(.5))).add(opticalNormal.xy.mul(.035));
+       const edge=uv.min(float(1).sub(uv));
+       const weight=soft(.015,.12,edge.x.min(edge.y)).mul(soft(.01,.2,clip.w)).mul(surfaceMirrorWeight).mul(.82);
+       const reflection=texture(surfaceMirror.texture,uv.clamp(.002,.998)).rgb;
+       reflectedSky=reflectedSky.mul(float(1).sub(weight)).add(reflection.mul(weight));
       }
       let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(faceVisibility));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
@@ -3903,7 +3940,7 @@ function createIslandLandmass(){
  geo.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
  geo.setIndex(indices);geo.computeVertexNormals();
  const land=new THREE.Mesh(geo,new THREE.MeshStandardMaterial({vertexColors:true,roughness:.96,metalness:0,side:THREE.DoubleSide}));
- land.name='Tropical island · sculpted terrain';land.frustumCulled=false;scene.add(land);
+ land.name='Tropical island · sculpted terrain';land.userData.surfaceReflectionObject=true;land.frustumCulled=false;scene.add(land);
  // Close the island perimeter below the water so the coast reads as a
  // continuous landform rather than a paper-thin heightfield.
  const perimeter=[];
@@ -3930,7 +3967,7 @@ function createIslandLandmass(){
   const s=.04+rand()*.28,x=(rand()*2-1)*57*islandWidthFactor(s),z=islandCoastZ(x)+.18-s*depth;
   const r=.65+rand()*1.65,mesh=new THREE.Mesh(boulderGeo,rockMat);
   mesh.position.set(x,heightAt(x,s)+r*.30,z);mesh.scale.set(r*1.35,r*.72,r);
-  mesh.rotation.set(rand()*.5,rand()*Math.PI,rand()*.35);scene.add(mesh);
+  mesh.rotation.set(rand()*.5,rand()*Math.PI,rand()*.35);mesh.userData.surfaceReflectionObject=true;scene.add(mesh);
  }
  // Small clustered palms establish scale while keeping draw calls modest.
  const trunkMat=new THREE.MeshStandardMaterial({color:0x806044,roughness:1});
@@ -3947,7 +3984,7 @@ function createIslandLandmass(){
    leaf.rotation.z=-Math.cos(a)*.78;leaf.rotation.x=Math.sin(a)*.78+Math.PI/2;
    leaf.scale.set(.72,1,.55);tree.add(leaf);
   }
-  tree.position.set(x,y,z);tree.rotation.y=rand()*Math.PI*2;scene.add(tree);
+  tree.position.set(x,y,z);tree.rotation.y=rand()*Math.PI*2;tree.userData.surfaceReflectionObject=true;scene.add(tree);
  }
 }
 
@@ -10507,6 +10544,7 @@ async function init3D(forceWebGL=false){
   try{
    useScreen=updateScreenSpaceLighting()&&!oceanURLParams.has('transmissionProbe');
    updateUnderwaterMirror(clockTime);
+   updateSurfaceMirror(clockTime);
    updateRCThickness(clockTime);
    syncLocalWaterOptics();
    updateHullScreen(clockTime);
@@ -10623,4 +10661,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.4 -->

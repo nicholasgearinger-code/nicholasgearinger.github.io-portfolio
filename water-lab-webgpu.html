@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.43.1 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.43.2 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.43.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.43.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -653,7 +653,7 @@ function updateColorProbe(t){
       opticalColor=opticalColor.mul(vec3(1).mul(float(1).sub(tropicalWeight.mul(.65))).add(lagoonGrade.mul(tropicalWeight.mul(.65))));
       // Coastal whitewater belongs to the same captured dielectric surface.
       const filmClear=float(1).sub(soft(.025,.22,tropicalDepth));
-      const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35))).mul(.64).mul(float(1).sub(filmClear.mul(.45)));
+      const foamCoverage=lagoonColumn.y.clamp(0,.82).mul(float(1).sub(fresnel.mul(.35))).mul(.64).mul(float(1).sub(filmClear.mul(.45))).mul(soft(.004,.035,tropicalDepth));
       opticalColor=opticalColor.mul(float(1).sub(foamCoverage)).add(vec3(.88,.94,.95).mul(foamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -690,7 +690,8 @@ function updateColorProbe(t){
       }
       const coverage=unifiedOpticalComposite?soft(-.025,.045,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       // The final millimetres of runup reveal the damp sand instead of reflecting an opaque sky veil.
-      const clearFilm=filmClear.mul(.88).mul(float(1).sub(foamCoverage));
+      const contactFade=soft(.003,.055,tropicalDepth);
+      const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage));
       opticalColor=opticalColor.mul(float(1).sub(clearFilm)).add(captured.mul(clearFilm));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
@@ -9985,7 +9986,7 @@ function animateWaves(t){
    const d=Math.max(0,seabedDepth(wx,wz)+wave.height);
    const beachT=beach?Math.max(0,Math.min(1,(20.18-(wz-coast))/3)):0;
    const opticalBlend=Math.max(bore.weight,beachT*beachT*(3-2*beachT));
-   const localDepth=d+(bore.depth-d)*opticalBlend;
+   const localDepth=beach?Math.max(0,bore.depth):d+(bore.depth-d)*opticalBlend;
    if(interfaceData){const thin=Math.max(0,1-localDepth/.18),moving=Math.min(1,Math.abs(bore.vz)*2);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.15+.65*thin*(.5+.5*moving))+bore.roller*.23+bore.air*.08)*bore.weight*foamStrength);}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
@@ -10000,9 +10001,13 @@ function animateWaves(t){
    // vertices just beneath the sand so adjacent wet triangles can run up.
    const swashT=Math.max(0,Math.min(1,(20.18-(wz-coast))/3));
    const swashBlend=swashT*swashT*(3-2*swashT);
-   const wetSurface=ground+bore.depth-.008;
-   waterY+=(wetSurface-waterY)*swashBlend;
-   if(bore.depth<.008)waterY=Math.min(waterY,ground-.008);
+   // Continuous signed contact height: taper dry vertices without snapping the front.
+   const contactDepth=bore.depth;
+   const contact=Math.max(0,Math.min(1,contactDepth/.035));
+   const wetSurface=ground+contactDepth-.006;
+   const contactBlend=Math.max(swashBlend,1-contact*contact*(3-2*contact));
+   waterY+=(wetSurface-waterY)*contactBlend;
+   if(contactDepth<.002)waterY=Math.min(waterY,ground-.004);
   }
   const levelDelta=bore.height-wave.height;
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight+levelDelta*bore.weightX;
@@ -11324,7 +11329,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.43.1 volumetric fallback: '+volumeMarchFault);
+ status('28.43.2 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11761,4 +11766,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.43.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.43.2 -->

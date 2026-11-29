@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.26.0 Depth-aware breakers and turbulent foam</title>
+<title>Rift Water Lab · WebGPU 28.27.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.26.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.27.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -461,7 +461,7 @@ function updateColorProbe(t){
   const lightShadowAuto=mainSun?.shadow?.autoUpdate;
   try{
    if(liveOpticsTest){if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;}
-   for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,...coastalLipMeshes])){
+   for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,...coastalLipMeshes])){
     if(obj?.visible){hidden.push(obj);obj.visible=false;}
    }
    // Reuse the existing shadow map instead of toggling lights or rendering shadows twice.
@@ -5941,6 +5941,7 @@ function updateWhitewaterSpray(dt,t){
 // distributed through the actual aeration layers, not surface decals.
 let aerationCloud=null,cloudTime=-100,cloudSamples=[];
 let bubbleVolumeAtlas=null,bubbleVolumeControls=null,bubbleVolumeLast=-100;
+const volumetricWhitewater=!new URLSearchParams(location.search).has('oldWhitewaterVolume');
 const bubbleVolumeEnabled=!new URLSearchParams(location.search).has('noBubbleVolume');
 function updateBubbleVolume(t){
  if(!bubbleVolumeAtlas)return;
@@ -5961,8 +5962,12 @@ function updateBubbleVolume(t){
    pixels[p]=Math.round(gas*255);
    pixels[p+1]=Math.round(Math.exp(-tau-gas*.65)*255);
    pixels[p+2]=Math.round(Math.max(0,Math.min(1,(h+4)/8))*255);
-   pixels[p+3]=255;
-   tau+=gas*1.5;
+   // Effective bubble radius proxy: fresh turbulent air is finer; aging/coalescing foam is coarser.
+   const energy=Math.max(0,turbulenceField[k*FOAM_PLANE+cell]||0);
+   const film=Math.max(0,foamDensity[k*FOAM_PLANE+cell]||0);
+   const fine=Math.max(.12,Math.min(1,.35+energy*.24-film*.16));
+   pixels[p+3]=volumetricWhitewater?Math.round(fine*255):255;
+   if(volumetricWhitewater){const extinction=gas*(1.1+fine*2.6);pixels[p+1]=Math.round(Math.exp(-tau-extinction*FOAM_DZ*.5)*255);tau+=extinction*FOAM_DZ;}else tau+=gas*1.5;
   }
  }
  bubbleVolumeControls.value.x=foamOriginX;bubbleVolumeControls.value.y=foamOriginZ;
@@ -5980,7 +5985,7 @@ function sampleBubbleVolume(point){
  const v=a.add(b.sub(a).mul(layer.fract()));
  const edge=smoothstep(0,.06,q.x).mul(smoothstep(0,.06,q.y)).mul(float(1).sub(smoothstep(.94,1,q.x))).mul(float(1).sub(smoothstep(.94,1,q.y)));
  const mask=edge.mul(smoothstep(.02,.16,depth)).mul(float(1).sub(smoothstep(1.35,1.8,depth))).mul(u.w);
- return {density:v.r.mul(mask),sun:v.g};
+ return {density:v.r.mul(mask),sun:v.g,fine:v.a,depth};
 }
 function updateAerationCloud(t){
  if(!underwaterActive||!foamFieldReady||breakingMode!=='advanced'||foamStrength<.01){
@@ -7424,7 +7429,7 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const holes=organic.r.mul(.65).add(organic.g.mul(.35)).sub(threshold).mul(5).add(.5).clamp(0,1);
    const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(cells).clamp(.025,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(packed.mul(2).clamp(0,1)));
-   const volume=float(1).sub(gas.mul(-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
+   const volume=float(1).sub(gas.mul(volumetricWhitewater?-3.4:-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
    const core=packed.mul(.65).add(gas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
    const porous=fragment.mul(float(.65).add(core.mul(.35)));
    const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.45).add(core.mul(.55)))):film.max(volume).mul(fragment)).mul(c.b).clamp(0,.94);
@@ -8237,7 +8242,7 @@ function updateLiquidFoam(t){
   const size=p.r*(.65+.60*Math.min(1,p.age))*Math.sqrt(life*birth*p.strength);
   const elongation=1+Math.min(.65,Math.hypot(p.vx,p.vz)*.18)*Math.min(1,p.age*2);
   if(size<.012)continue;
-  obj.position.set(p.x,p.surface-size*.28,p.z);obj.scale.set(size*.85/Math.sqrt(elongation),size*.36,size*.8*Math.sqrt(elongation));obj.rotation.y=Math.atan2(p.vx,p.vz);obj.updateMatrix();liquidFoamMesh.setMatrixAt(count,obj.matrix);
+  obj.position.set(p.x,p.surface-size*.28,p.z);obj.scale.set(size*.85/Math.sqrt(elongation),size*(volumetricWhitewater?.17:.36),size*.8*Math.sqrt(elongation));obj.rotation.y=Math.atan2(p.vx,p.vz);obj.updateMatrix();liquidFoamMesh.setMatrixAt(count,obj.matrix);
   const shade=.64+.26*life;col.setRGB(shade,Math.min(1,shade+.05),Math.min(1,shade+.07));liquidFoamMesh.setColorAt(count++,col);
  }
  liquidFoamMesh.count=count;liquidFoamMesh.visible=count>0;liquidFoamMesh.instanceMatrix.needsUpdate=true;if(liquidFoamMesh.instanceColor)liquidFoamMesh.instanceColor.needsUpdate=true;
@@ -10667,13 +10672,16 @@ function buildVolumeMarch(composed,sceneDepth){
     If(bubbleVolumeControls.w.greaterThan(.001).and(point.y.greaterThan(-4)).and(point.y.lessThan(2)).and(point.x.sub(bubbleVolumeControls.x).div(FOAM_SPAN).sub(.5).abs().lessThan(.5)).and(point.z.sub(bubbleVolumeControls.y).div(FOAM_SPAN).sub(.5).abs().lessThan(.5)),()=>{
      const gas=sampleBubbleVolume(point);
      if(variableWaterMatter)localGas.assign(gas.density);
-     const extinction=gas.density.mul(1.65);
-     const slice=float(1).sub(extinction.mul(step.min(.65)).negate().exp());
-     const illumination=gas.sun.mul(.68).add(.22);
-     const tint=vec3(.84,.96,1).mul(distance.mul(vec3(-.10,-.035,-.018)).exp());
+     const extinction=gas.density.mul(volumetricWhitewater?gas.fine.mul(2.6).add(1.1):float(1.65));
+     const slice=float(1).sub(extinction.mul(step.min(volumetricWhitewater?1.2:.65)).negate().exp());
+     const mu=ray.dot(volumeMarchLightDirection).clamp(-1,1);
+     const lobe=float(.6975).div(float(1.3025).sub(mu.mul(1.1)).max(.2025).pow(1.5)).clamp(.22,2.2);
+     const core=smoothstep(.08,.42,gas.density);
+     const illumination=volumetricWhitewater?gas.sun.mul(.72).mul(lobe.mul(.38).add(.62)).add(.12).add(core.mul(.18)):gas.sun.mul(.68).add(.22);
+     const tint=(volumetricWhitewater?vec3(.46,.73,.78).mul(float(1).sub(core)).add(vec3(.94,.98,1).mul(core)):vec3(.84,.96,1)).mul(distance.mul(vec3(-.10,-.035,-.018)).exp());
      bubbleRadiance.addAssign(tint.mul(illumination).mul(slice).mul(bubbleTransmission));
      bubbleTransmission.mulAssign(float(1).sub(slice));
-     bubbleTransmission.assign(bubbleTransmission.max(.48));
+     bubbleTransmission.assign(bubbleTransmission.max(volumetricWhitewater?.06:.48));
     });
    }
    const depth=point.y.negate().max(0);
@@ -10834,7 +10842,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.26.0 volumetric fallback: '+volumeMarchFault);
+ status('28.27.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11269,4 +11277,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.26.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.27.0 -->

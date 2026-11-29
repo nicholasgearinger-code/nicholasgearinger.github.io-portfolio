@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.2 Spatially varying volumetric light transport</title>
+<title>Rift Water Lab · WebGPU 28.20.3 Refracted volumetric sun rays</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10183,6 +10183,7 @@ function setScreenShadowState(enabled){
 const volumeMarchEnabled=!new URLSearchParams(location.search).has('noVolumeMarch');
 const adaptiveSpectralVolume=!new URLSearchParams(location.search).has('oldVolumeTransport');
 const multipleVolumeScatter=!new URLSearchParams(location.search).has('singleVolumeScatter');
+const tracedVolumeSun=!new URLSearchParams(location.search).has('oldVolumeRays');
 const spatialVolumeTransport=geometryShaderEnabled&&!new URLSearchParams(location.search).has('oldSpatialVolume');
 function sampleVolumeInterface(xz){
  const {float,vec2,vec4,texture,smoothstep}=oceanTSL;
@@ -10274,7 +10275,12 @@ function buildVolumeMarch(composed,sceneDepth){
    let localDepth=depth,localDirection=volumeMarchLightDirection,interfaceWet=float(1),interfaceVisibility=float(1);
    if(spatial){
     const entry=point.xz.add(volumeMarchLightDirection.xz.mul(depth.div(volumeMarchLightDirection.y.max(.25))));
-    const here=sampleVolumeInterface(point.xz),sunEntry=sampleVolumeInterface(entry);
+    const here=sampleVolumeInterface(point.xz);
+    // Fixed-point ray/interface intersection: correct the projected entry against the actual displaced surface.
+    const firstEntry=sampleVolumeInterface(entry);
+    const entryHeight=volumeWaterline.mul(float(1).sub(firstEntry.weight)).add(firstEntry.field.x.mul(firstEntry.weight));
+    const correctedEntry=point.xz.add(volumeMarchLightDirection.xz.mul(entryHeight.sub(point.y).max(0).div(volumeMarchLightDirection.y.max(.25))));
+    const sunEntry=tracedVolumeSun?sampleVolumeInterface(correctedEntry):firstEntry;
     const h=volumeWaterline.mul(float(1).sub(here.weight)).add(here.field.x.mul(here.weight));
     localDepth=h.sub(point.y).max(0);
     interfaceWet=smoothstep(-.05,.18,h.sub(point.y));
@@ -10302,7 +10308,7 @@ function buildVolumeMarch(composed,sceneDepth){
    // Integrate the extinction over the whole step, not just its midpoint.
    const integral=float(1).sub(step.mul(controls.y).negate().exp()).div(controls.y.max(.0001));
    const startTransmission=distance.sub(step.mul(jitter)).max(0).mul(controls.y).negate().exp();
-   const visibility=solidLightVisibility(point);
+   const visibility=tracedVolumeSun&&spatial?solidLightVisibility(vec3(point.x.add(localDirection.x.div(localDirection.y.max(.25)).sub(.326).mul(localDepth).clamp(-2,2)),point.y,point.z.add(localDirection.z.div(localDirection.y.max(.25)).sub(.163).mul(localDepth).clamp(-2,2)))):solidLightVisibility(point);
    const sigma=volumeSpectralSigma.max(vec3(.001));
    const wetStep=spatial?step.mul(wet):step;
    const spectralIntegral=vec3(1).sub(sigma.mul(wetStep).negate().exp()).div(sigma);
@@ -10369,7 +10375,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.2 volumetric fallback: '+volumeMarchFault);
+ status('28.20.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10801,4 +10807,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.3 -->

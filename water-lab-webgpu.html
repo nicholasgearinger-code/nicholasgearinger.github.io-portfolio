@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.31.1 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.32.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.31.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.32.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4875,6 +4875,7 @@ function createSeabed(){
 
 
 const oceanURLParams=new URLSearchParams(location.search);
+const unifiedWhitewaterSurface=!oceanURLParams.has('oldWhitewaterSurface');
 const gpuCrestReconstruction=!oceanURLParams.has('cpuCrests');
 const adaptiveOceanGeometry=!oceanURLParams.has('oldOceanGeometry');
 const gpuOceanEnabled=()=>!oceanURLParams.has('cpuOcean')&&!oceanURLParams.has('safe')&&(adaptiveOceanGeometry||oceanURLParams.has('gpuOceanTest'));
@@ -7448,8 +7449,9 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const fade=smoothstep(0,5,edge.x.min(edge.y));
    const a=texture(foamShaderFields[0],uv),b=texture(foamShaderFields[1],uv),c=texture(foamShaderFields[2],uv);
    const density=a.r,young=a.g,shear=a.b,gas=a.a.mul(2);
-   const fresh=texture(foamShaderFields[3],uv).r;
-   const thickness=texture(foamShaderFields[3],uv).g;
+   const filmField=texture(foamShaderFields[3],uv);
+   const fresh=filmField.r,thickness=filmField.g;
+   const subsurface=filmField.b,entrainment=filmField.a;
    const packed=young.mul(.75).add(density.mul(.48)).add(fresh.mul(.85)).clamp(0,1);
    const active=young.add(shear.mul(.55)).add(density.mul(.30)).sub(.13).div(.30).clamp(0,1);
    const coverage=density.mul(foamShaderControls.x).sub(.22).div(.48).clamp(0,1);
@@ -7475,14 +7477,16 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const holes=organic.r.mul(.65).add(organic.g.mul(.35)).sub(threshold).mul(5).add(.5).clamp(0,1);
    const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(cells).clamp(.025,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(packed.mul(2).clamp(0,1)));
-   const volume=float(1).sub(gas.mul(volumetricWhitewater?-3.4:-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
-   const core=packed.mul(.65).add(gas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
+   const opticalGas=unifiedWhitewaterSurface?gas.mul(.6).add(subsurface.mul(1.25)).add(entrainment.mul(.45)):gas;
+   const volume=float(1).sub(opticalGas.mul(volumetricWhitewater?-3.4:-2.2).mul(foamShaderControls.x).exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
+   const core=packed.mul(.65).add(opticalGas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
    const porous=fragment.mul(float(.65).add(core.mul(.35)));
    const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.45).add(core.mul(.55)))):film.max(volume).mul(fragment)).mul(c.b).clamp(0,.94);
    const bright=density.mul(.85).add(gas.mul(.55)).mul(-1.5).exp().negate().add(1).mul(.24).add(.72).add(packed.mul(.17)).clamp(0,1).mul(c.a.mul(.32).add(.68));
    const mat=new THREE.MeshPhysicalNodeMaterial({color:0xffffff,roughness:.72,metalness:0,ior:1.333,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,alphaTest:.018});
    mat.colorNode=naturalWaveWhitewater?vec3(.48,.66,.69).mul(float(1).sub(core)).add(vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1)).mul(core)):vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1));
    mat.opacityNode=opacity;
+   if(unifiedWhitewaterSurface){mat.roughnessNode=float(.32).add(core.mul(.49)).add(shear.mul(.12)).clamp(.32,.94);}
    mat.userData.gpuFoamSkin=true;return mat;
   }catch(e){foamShaderFault=String(e?.message||e);console.warn('GPU foam shading fallback',e);return null;}
  }
@@ -7499,7 +7503,7 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    b[q]=byte(turbulenceField[p]/3);b[q+1]=byte(topoAge[p]);b[q+2]=byte(topoRupture[p]);b[q+3]=byte(topoCohesion[p]);
    c[q]=byte(.5+foamDriftX[p]/16);c[q+1]=byte(.5+foamDriftZ[p]/16);
    c[q+2]=hullWaveEnabled&&hullFootprint(cs*dx-sn*dz,sn*dx+cs*dz,.02)?0:255;c[q+3]=byte(shadowReady?shadowSample(shadowField,x,z,1):1);
-   d[q]=byte((plungePool.length?crestFoamSource(x,z)*1.4:0)+(activeObjectFoam.length?objectFoamSource(x,z)*1.4:0));d[q+1]=byte(topoThickness[p]);d[q+2]=0;d[q+3]=255;
+   d[q]=byte((plungePool.length?crestFoamSource(x,z)*1.4:0)+(activeObjectFoam.length?objectFoamSource(x,z)*1.4:0));d[q+1]=byte(topoThickness[p]);d[q+2]=unifiedWhitewaterSurface?byte(entrainedAir[p]*.75+entrainedAir[p+FOAM_PLANE]*.65+entrainedAir[p+2*FOAM_PLANE]*.4):0;d[q+3]=unifiedWhitewaterSurface?byte(turbulenceField[p]*.22+breakerFilm[p]*.45):255;
   }
   for(const t of foamShaderFields)t.needsUpdate=true;
  }
@@ -7507,7 +7511,7 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
 function updateFoamSkin(t){
  if(!nearGeometry||!nearWater)return;
  if(foamSkinSource!==nearGeometry){
-  if(foamSkin){scene.remove(foamSkin);if(foamSkin.material.userData.gpuFoamSkin){foamSkin.geometry.deleteAttribute('position');foamSkin.geometry.deleteAttribute('normal');}foamSkin.geometry.dispose();foamSkin.material.dispose();}
+  if(foamSkin){scene.remove(foamSkin);if(foamSkin.material.userData.gpuFoamSkin){foamSkin.geometry.deleteAttribute('position');foamSkin.geometry.deleteAttribute('normal');for(const key of ['crestGate','offshoreMask','gpuCoastA','gpuCoastB','offshoreBase']){if(foamSkin.geometry.attributes[key]===foamSkinSource?.attributes[key])foamSkin.geometry.deleteAttribute(key);}}foamSkin.geometry.dispose();foamSkin.material.dispose();}
   const geo=nearGeometry.clone();
   // Only the local rings participate in the foam overlay; never draw the
   // full ocean twice. Index order is center fan followed by ring strips.
@@ -7520,7 +7524,10 @@ function updateFoamSkin(t){
   geo.deleteAttribute('color');
   geo.setAttribute('uv',nearGeometry.attributes.uv1.clone());
   const shaderMaterial=createFoamShaderMaterial();
-  if(shaderMaterial){geo.setAttribute('position',nearGeometry.attributes.position);geo.setAttribute('normal',nearGeometry.attributes.normal);foamSkin=new THREE.Mesh(geo,shaderMaterial);foamSkin.frustumCulled=false;foamSkin.renderOrder=3;scene.add(foamSkin);foamSkinSource=nearGeometry;}
+  if(shaderMaterial){geo.setAttribute('position',nearGeometry.attributes.position);geo.setAttribute('normal',nearGeometry.attributes.normal);
+   // Use the same vertex reconstruction as the liquid, so foam follows overturning crests.
+   if(unifiedWhitewaterSurface&&offshoreGPU&&waterNearMaterial.positionNode){geo.setAttribute('crestGate',nearGeometry.attributes.crestGate);geo.setAttribute('offshoreMask',nearGeometry.attributes.offshoreMask);geo.setAttribute('gpuCoastA',nearGeometry.attributes.gpuCoastA);geo.setAttribute('gpuCoastB',nearGeometry.attributes.gpuCoastB);geo.setAttribute('offshoreBase',nearGeometry.attributes.offshoreBase);shaderMaterial.positionNode=waterNearMaterial.positionNode;}
+   foamSkin=new THREE.Mesh(geo,shaderMaterial);foamSkin.frustumCulled=false;foamSkin.renderOrder=3;scene.add(foamSkin);foamSkinSource=nearGeometry;}
   else{
   if(!foamOpticalMap)foamOpticalMap=makeFoamOpticalMap();
   if(!foamMicroNormal)foamMicroNormal=makeFoamMicroNormal();
@@ -7537,7 +7544,7 @@ function updateFoamSkin(t){
  foamSkin.visible=breakingMode==='advanced'&&foamStrength>.01&&foamFieldReady;
  if(!foamSkin.visible){foamOpticalTime=-1e6;return;}
  foamSkin.position.copy(nearWater.position);
- if(foamSkin.material.userData.gpuFoamSkin){foamSkin.position.y+=.002;updateFoamShaderFields();return;}
+ if(foamSkin.material.userData.gpuFoamSkin){if(unifiedWhitewaterSurface&&foamSkin.material.positionNode&&!offshoreGPU){foamSkin.material.positionNode=null;foamSkin.material.needsUpdate=true;}foamSkin.position.y+=.002;updateFoamShaderFields();return;}
  const src=nearGeometry.attributes.position.array,norm=nearGeometry.attributes.normal.array;
  const geo=foamSkin.geometry,p=geo.attributes.position.array,uv=geo.attributes.uv.array,detailUV=geo.attributes.uv1.array;
  // Evaluate optical microstructure in world coordinates. Reproject the
@@ -10895,7 +10902,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.31.1 volumetric fallback: '+volumeMarchFault);
+ status('28.32.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11330,4 +11337,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.31.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.32.0 -->

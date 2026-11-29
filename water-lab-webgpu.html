@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.44.0 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.44.1 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -658,11 +658,13 @@ function updateColorProbe(t){
       const foamPos=oceanTSL.positionWorld.xz;
       const foamClock=liveMicroControls?liveMicroControls.x:float(0);
       const foamWarp=vec2(foamPos.y.mul(2.1).add(foamClock.mul(.7)).sin(),foamPos.x.mul(1.7).sub(foamClock.mul(.5)).sin()).mul(.14);
-      const foamUV=foamPos.mul(.38).add(foamWarp).add(vec2(0,foamClock.mul(.035)));
+      const foamUV=foamPos.mul(.075).add(foamWarp.mul(.28)).add(vec2(0,foamClock.mul(.012)));
       const bubbleFilm=foamDetailAlpha?texture(foamDetailAlpha,foamUV).g:float(.65);
-      const laceMask=soft(.28,.68,bubbleFilm);
-      const packedFoam=soft(.28,.65,foamMass);
-      const foamCoverage=foamMass.mul(1.55).mul(laceMask.mul(float(1).sub(packedFoam)).add(packedFoam)).mul(float(1).sub(fresnel.mul(.25))).mul(soft(.003,.025,tropicalDepth)).clamp(0,.94);
+      const laceMask=soft(.64,.88,bubbleFilm);
+      const envelope=foamPos.x.mul(.81).add(foamPos.y.mul(1.17)).sub(foamClock.mul(.8)).sin().mul(.55).add(foamPos.x.mul(1.43).sub(foamPos.y.mul(.67)).add(foamClock.mul(.43)).sin().mul(.45));
+      const patches=soft(-.25,.55,envelope);
+      const packedFoam=soft(.58,.82,foamMass).mul(patches).mul(.38);
+      const foamCoverage=foamMass.mul(.95).mul(laceMask.mul(.85).add(packedFoam)).mul(float(1).sub(fresnel.mul(.25))).mul(soft(.006,.055,tropicalDepth)).clamp(0,.78);
       opticalColor=opticalColor.mul(float(1).sub(foamCoverage)).add(vec3(.88,.94,.95).mul(foamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -700,7 +702,7 @@ function updateColorProbe(t){
       const coverage=unifiedOpticalComposite?soft(-.025,.045,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       // The final millimetres of runup reveal the damp sand instead of reflecting an opaque sky veil.
       const contactFade=soft(.003,.055,tropicalDepth);
-      const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage));
+      const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage.mul(.65)));
       opticalColor=opticalColor.mul(float(1).sub(clearFilm)).add(captured.mul(clearFilm));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
@@ -10010,7 +10012,7 @@ function animateWaves(t){
    const beachT=beach?Math.max(0,Math.min(1,(20.18-(wz-coast))/3)):0;
    const opticalBlend=Math.max(bore.weight,beachT*beachT*(3-2*beachT));
    const localDepth=beach?swashContactDepth:d+(bore.depth-d)*opticalBlend;
-   if(interfaceData){const thin=Math.max(0,1-localDepth/.18);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.30+.60*thin*(.55+.45*advance))+bore.roller*.65+bore.air*.16)*bore.weight*foamStrength*(1-.35*thin*retreat));}
+   if(interfaceData){const thin=Math.max(0,1-localDepth/.18);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.12+.38*thin*(.35+.65*advance))+bore.roller*.40+bore.air*.08)*bore.weight*foamStrength*(1-.35*thin*retreat));}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
    const thinFilm=Math.max(0,1-localDepth/.20);
@@ -10027,10 +10029,10 @@ function animateWaves(t){
    // Continuous signed contact height: taper dry vertices without snapping the front.
    const contactDepth=swashContactDepth;
    const contact=Math.max(0,Math.min(1,contactDepth/.035));
-   const wetSurface=ground+contactDepth-.006;
+   const wetSurface=ground+contactDepth-.012;
    const contactBlend=Math.max(swashBlend,1-contact*contact*(3-2*contact));
    waterY+=(wetSurface-waterY)*contactBlend;
-   if(contactDepth<.002)waterY=Math.min(waterY,ground-.004);
+   if(contactDepth<.004)waterY=Math.min(waterY,ground-.018);
   }
   const levelDelta=bore.height-wave.height;
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight+levelDelta*bore.weightX;
@@ -11352,7 +11354,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.44.0 volumetric fallback: '+volumeMarchFault);
+ status('28.44.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11789,4 +11791,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.44.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.44.1 -->

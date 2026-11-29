@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.29.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.30.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.29.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.30.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -1932,7 +1932,7 @@ function smoothOceanRadii(){
  const radii=[LOCAL_RADIUS];
  let r=LOCAL_RADIUS;
  while(r<350){
-  const step=r<38?.70+(r-16)*.035:r<82?1.5+(r-38)*.023:r<160?2.5+(r-82)*.038:r<250?5.5+(r-160)*.05:10+(r-250)*.08;
+  const step=adaptiveOceanGeometry?(r<38?.55+(r-16)*.035:r<82?1.32+(r-38)*.035:r<160?2.9+(r-82)*.055:r<250?7.2+(r-160)*.08:15+(r-250)*.10):(r<38?.70+(r-16)*.035:r<82?1.5+(r-38)*.023:r<160?2.5+(r-82)*.038:r<250?5.5+(r-160)*.05:10+(r-250)*.08);
   r=Math.min(350,r+step);
   radii.push(r);
  }
@@ -4875,17 +4875,19 @@ function createSeabed(){
 
 
 const oceanURLParams=new URLSearchParams(location.search);
+const adaptiveOceanGeometry=!oceanURLParams.has('oldOceanGeometry');
+const gpuOceanEnabled=()=>!oceanURLParams.has('cpuOcean')&&!oceanURLParams.has('safe')&&(adaptiveOceanGeometry||oceanURLParams.has('gpuOceanTest'));
 let offshoreGPU=null,offshoreGPUFault='';
 function setupOffshoreGPU(mat,geo){
  offshoreGPU=null;
- if(!oceanTSL||!mat.isNodeMaterial||offshoreGPUFault||!oceanURLParams.has('gpuOceanTest')||oceanURLParams.has('cpuOcean'))return;
+ if(!oceanTSL||!mat.isNodeMaterial||offshoreGPUFault||!gpuOceanEnabled())return;
  try{
   const {Fn,If,float,vec2,vec3,vec4,uniform,attribute,positionGeometry,normalLocal,texture}=oceanTSL;
   const count=geo.attributes.position.count,mask=new Float32Array(count);
   const params=new URLSearchParams(location.search);
   // Local foam/collision support extends to the corners of the 36 m square.
   // Keep a conservative CPU guard ring, including the CPU foam fallback.
-  const cutoff=40;
+  const cutoff=adaptiveOceanGeometry?32:40;
   // A world-space coast guard is refreshed before rendering, not just at startup.
   // Preserve all inner foam geometry, local interaction, and coastal refraction on CPU.
   geo.setAttribute('offshoreMask',new THREE.BufferAttribute(mask,1));
@@ -4945,7 +4947,7 @@ function setupOffshoreGPU(mat,geo){
  }catch(e){offshoreGPUFault=String(e?.message||e);mat.positionNode=null;offshoreGPU=null;console.warn('Offshore GPU fallback',e);}
 }
 function refreshOffshoreMask(g,cx,cz){
- if(Math.hypot(cx-g.maskX,cz-g.maskZ)<.35)return;
+ if(Math.hypot(cx-g.maskX,cz-g.maskZ)<(adaptiveOceanGeometry?.20:.35))return;
  g.maskX=cx;g.maskZ=cz;
  let count=0,first=-1,contiguous=true,changed=false;
  for(let i=0;i<g.mask.length;i++){
@@ -4957,7 +4959,7 @@ function refreshOffshoreMask(g,cx,cz){
   const eligible=px*px+pz*pz>=g.cutoff*g.cutoff&&coastSafe;
   let next=0;
   if(eligible){const p=coastalWavePhase(x,z,{}),q=i*4,u=Math.max(0,Math.min(1,(d-8)/57));
-   next=1+(1-u*u*(3-2*u));g.coastA[q]=p.shiftX;g.coastA[q+1]=p.shiftZ;g.coastA[q+2]=shorelineWaveFactor(x,z,d);g.coastA[q+3]=p.steep;
+   next=1+(1-u*u*(3-2*u));g.coastA[q]=p.shiftX;g.coastA[q+1]=p.shiftZ;g.coastA[q+2]=shorelineWaveFactor(x,z,d)*(adaptiveOceanGeometry?p.shoal:1);g.coastA[q+3]=p.steep;
    g.coastB[q]=p.jxx;g.coastB[q+1]=p.jxz;g.coastB[q+2]=p.jzz;g.coastB[q+3]=d<65?Math.max(.018,.36*seabedDepth(x,z,d)):1;
   }
   if(next){count++;if(first<0)first=i;}else if(first>=0)contiguous=false;
@@ -9464,7 +9466,7 @@ function animateWaves(t){
  }
  const bx=boat.position.x,bz=boat.position.z;
  const cx=bx,cz=bz;
- const gpuRequested=oceanURLParams.has('gpuOceanTest')&&!oceanURLParams.has('cpuOcean');
+ const gpuRequested=gpuOceanEnabled();
  if(gpuRequested&&!offshoreGPU&&!offshoreGPUFault&&nearGeometry.userData.gpuRetry!==true){nearGeometry.userData.gpuRetry=true;setupOffshoreGPU(waterNearMaterial,nearGeometry);}
  water.position.set(cx,0,cz);
  nearWater.position.set(cx,0,cz);
@@ -10853,7 +10855,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.29.0 volumetric fallback: '+volumeMarchFault);
+ status('28.30.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11288,4 +11290,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.29.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.30.0 -->

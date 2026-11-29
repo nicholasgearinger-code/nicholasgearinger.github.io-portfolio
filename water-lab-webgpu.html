@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.39.3 Flow-advected coastal foam material</title>
+<title>Rift Water Lab · WebGPU 28.40.0 Particle-carried coastal multiphase prototype</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.39.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.40.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -8608,9 +8608,9 @@ function updateReconstruction(g,t){
    if(!p.crestLiquid||p.y<seaAt(p.x,p.z)-.12||Math.min(p.x,p.z,span-p.x,span-p.z)<.75)continue;
    const x=g.ox+p.x,z=g.oz+p.z;
    const coastalGas=g.coastal?sampleShoreBore(x,z,{}):null;
-   const gas=coastalGas?coastalGas.air*.85+coastalGas.roller*.45:foamLayer(x,z,1,entrainedAir)+foamLayer(x,z,0,breakerFilm)*.6;
+   const gas=coastalGas?Math.min(1,(p.gas||0)*.8+coastalGas.air*.35+coastalGas.roller*.16):foamLayer(x,z,1,entrainedAir)+foamLayer(x,z,0,breakerFilm)*.6;
    const shear=Math.hypot(p.c[1]-p.c[3],p.c[2]-p.c[6],p.c[5]-p.c[7]);
-   rcSplat(p,Math.min(.8,Math.max(0,gas-.12)*.75+Math.max(0,shear-5)*.012),radius);
+   rcSplat(p,Math.min(.8,Math.max(0,gas-.08)*.85+Math.max(0,shear-5)*.012)/(g.coastal?Math.max(.7,p.bubbleRadius||.85):1),radius);
   }
   // Keep the replacement local to liquid protruding above the ocean.
   // Cache the receiving ocean elevation by column.
@@ -9259,12 +9259,36 @@ function startAP(p,t){
   for(let y=bottom;y<top;y+=stride){
    if(g.particles.length>=particleBudget)break;
    const speed=.45+crest*1.65,vy=crest*.65;
-   if(g.coastal){const wx=g.ox+x,wz=g.oz+z;const surface=bore.height-g.oy;const lip=y>surface-.16&&crest>.055;g.particles.push({x,y,z,v:[bore.vx+p.fx*crest*.8,lip?vy:0,bore.vz+p.fz*crest*.8],c:new Float32Array(9),crestLiquid:lip});continue;}
+   if(g.coastal){const wx=g.ox+x,wz=g.oz+z;const surface=bore.height-g.oy;const lip=y>surface-.16&&crest>.055;g.particles.push({x,y,z,v:[bore.vx+p.fx*crest*.8,lip?vy:0,bore.vz+p.fz*crest*.8],c:new Float32Array(9),crestLiquid:lip,gas:Math.min(.65,bore.air*.55+bore.roller*.18),bubbleRadius:.85,phaseAge:0});continue;}
    const flow={};const wet=localizedBreakerFluid&&sampleFluid3(g.ox+x,g.oy+y,g.oz+z,flow);const blend=wet?.55:0;
    g.particles.push({x,y,z,v:[p.fx*speed*(1-blend)+(wet?flow.x*blend:0),vy*(1-blend)+(wet?flow.y*blend:0),p.fz*speed*(1-blend)+(wet?flow.z*blend:0)],c:new Float32Array(9),crestLiquid:crest>.16&&y>1.75});
   }
  }
  apGrid=g;apOwner=p;
+}
+// Reduced-order multiphase state carried by the coastal FLIP particles.
+function advanceCoastalPhases(g,dt){
+ const span=AP_N*AP_H,cellGas=g.phaseGas||(g.phaseGas=new Float32Array(AP_C)),cellCount=g.phaseCount||(g.phaseCount=new Float32Array(AP_C));
+ cellGas.fill(0);cellCount.fill(0);
+ const index=p=>apCell(Math.max(0,Math.min(AP_N-1,Math.floor(p.x/AP_H))),Math.max(0,Math.min(AP_N-1,Math.floor(p.y/AP_H))),Math.max(0,Math.min(AP_N-1,Math.floor(p.z/AP_H))));
+ for(const p of g.particles){const k=index(p);cellGas[k]+=p.gas||0;cellCount[k]++;}
+ const bore={};
+ for(const p of g.particles){
+  const x=g.ox+p.x,y=g.oy+p.y,z=g.oz+p.z,b=sampleShoreBore(x,z,bore);
+  const depth=b.height-y,near=Math.exp(-Math.abs(depth)*3.5);
+  const c=p.c,rotation=Math.hypot(c[7]-c[5],c[2]-c[6],c[3]-c[1]),compression=Math.max(0,-c[0]-c[4]-c[8]);
+  const breakup=Math.min(1,rotation*.07+compression*.09);
+  const k=index(p),mix=cellGas[k]/Math.max(1,cellCount[k]);
+  const source=near*Math.min(1,b.roller*.6+breakup*.35)*Math.min(1,Math.max(0,-p.v[1])*.4+b.air*.5);
+  let gas=p.gas||0;gas+=(mix-gas)*(1-Math.exp(-dt*.65));
+  gas+=dt*(source*(1-gas)*1.8-gas*(.32+near*.45));
+  p.gas=Math.max(0,Math.min(.82,gas));
+  const radiusTarget=.6+.45*(1-breakup)+.12*p.gas;
+  p.bubbleRadius=(p.bubbleRadius||.85)+(radiusTarget-(p.bubbleRadius||.85))*(1-Math.exp(-dt*1.5));
+  p.phaseAge=(p.phaseAge||0)+dt;
+  // Bounded buoyancy feedback on liquid velocity, not a separate gas pressure solve.
+  p.v[1]=Math.min(7,p.v[1]+dt*9.81*p.gas*.12*Math.min(1,Math.max(0,depth)*4));
+ }
 }
 function processAPImpacts(g,t){
   // Transfer crest liquid entering the hull neighborhood to the moving-solid solver.
@@ -9294,6 +9318,7 @@ function processAPImpacts(g,t){
    if(p.hullTransferred)continue;
    if(Number.isFinite(previous)&&previous>0&&gap<=0&&p.v[1]<-.8&&impacts<8){
     const energy=Math.min(.65,localizedBreakerFluid?(.055*p.v[1]*p.v[1]+.015*(p.v[0]*p.v[0]+p.v[2]*p.v[2])):-p.v[1]*.10);
+    if(g.coastal)p.gas=Math.min(.82,(p.gas||0)+energy*.45);
     if(entryAirQueue.length<12)entryAirQueue.push({x,z,energy:energy*.65,age:0});
     if(!p.returnedMomentum){if(g.coastal&&shoreHydro&&apOwner)transferCoastalCollapse(x,z,apOwner);else returnBreakerMomentum(x,z,p.v[0],p.v[1],p.v[2],energy,t);p.returnedMomentum=true;}
     if(sprayImpacts.length<128)sprayImpacts.push({x,z,energy});
@@ -9315,6 +9340,7 @@ function updateAP(dt,t){
   const steps=Math.ceil(elapsed/(simTier===2?.04:.032));
   for(let i=0;i<steps;i++){apStats=apStep(apGrid,elapsed/steps,simTier===2?7:simTier===1?10:14);if(apGrid.coastal)for(const p of apGrid.particles){const bed=coastalAPBed(apGrid.ox+p.x,apGrid.oz+p.z)-apGrid.oy+.045;if(p.y<bed){p.y=Math.min(AP_N*AP_H-.08,bed);p.v[1]=Math.max(0,p.v[1]);p.v[0]*=.85;p.v[2]*=.85;}}}
   if(!Number.isFinite(apStats.after)||apGrid.particles.some(p=>!Number.isFinite(p.x+p.y+p.z)))throw Error('Nonfinite liquid state');
+  if(apGrid.coastal)advanceCoastalPhases(apGrid,elapsed);
   processAPImpacts(apGrid,t);updateReconstruction(apGrid,t);
   // Optional diagnostic particles, disabled by default; actual surface
   // reconstruction follows in 27.1.
@@ -11077,7 +11103,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.39.3 volumetric fallback: '+volumeMarchFault);
+ status('28.40.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11512,4 +11538,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.39.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.40.0 -->

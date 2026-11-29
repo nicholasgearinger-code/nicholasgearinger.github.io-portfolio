@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.33.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.34.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.33.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.34.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -370,6 +370,7 @@ const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
 const crestInstability=!new URLSearchParams(location.search).has('oldCrestInstability');
 const offshoreDetail=!new URLSearchParams(location.search).has('oldOffshoreDetail');
+const localizedBreakerFluid=!new URLSearchParams(location.search).has('oldBreakerFluid');
 const turbulentCrests=!new URLSearchParams(location.search).has('smoothCrests');
 const naturalBreakers=!new URLSearchParams(location.search).has('oldBreakerDynamics');
 const naturalWaveWhitewater=!new URLSearchParams(location.search).has('oldWaveWhitewater');
@@ -6107,7 +6108,7 @@ const F3N=32,F3Y=16,F3C=F3N*F3N*F3Y,F3H=.5;
 let fluid3Frames=0,fluid3Peak=0,fluid3RMS=0,fluid3Curl=0,fluid3Latency=0,fluid3Enstrophy=0,fluid3Vertical=0,fluid3State='starting';
 let fluid3=null,fluid3Fault='',fluid3Pending=false,fluid3Epoch=0,fluid3Accum=0;
 const fluid3WGSL=`
-struct Params { boat:vec4f, heading:vec4f, shift:vec4f, wave:vec4f };
+struct Params { boat:vec4f, heading:vec4f, shift:vec4f, wave:vec4f, crestA:array<vec4f,4>, crestB:array<vec4f,4> };
 @group(0) @binding(0) var<uniform> p:Params;
 @group(0) @binding(1) var<storage,read> a:array<vec4f>;
 @group(0) @binding(2) var<storage,read_write> b:array<vec4f>;
@@ -6163,6 +6164,7 @@ fn advect(@builtin(global_invocation_id) g:vec3u){
  // Surface breaker forcing: intermittent rolling cross-wave circulation.
  let phase=pos.x*0.86+pos.z*0.51-p.shift.w*1.45;
  let envelope=exp(-abs(pos.y+0.35)*1.7)*pow(max(0.0,sin(phase)),3.0)*p.wave.w;
+ for(var n=0u;n<4u;n++){let ca=p.crestA[n];let cb=p.crestB[n];if(ca.w<=0.){continue;}let r=pos-vec3f(ca.x,ca.y,ca.z);let along=dot(r.xz,cb.xy);let side=dot(r.xz,vec2f(cb.y,-cb.x));let span=max(.45,cb.z);let scale=max(.35,ca.w);let gate=exp(-along*along/(scale*scale+0.35)-side*side/(span*span*.45)-pow((r.y+.22)/(.4+scale),2.));let impact=clamp(cb.w,0.,1.);let forward=sqrt(9.81*scale);let vertical=forward*(.35-impact*1.15);u+=dt*gate*vec3f(cb.x*forward*(.7+impact),vertical,cb.y*forward*(.7+impact))*1.6;}
  u+=dt*(vec3f(0.12*sin(pos.z*0.8+p.shift.w),0.11*sin(pos.x*1.3+p.shift.w)*exp(-abs(pos.y)*0.7),0.10*cos(pos.x*0.7-p.shift.w))+envelope*vec3f(0.44*cos(phase),0.8*sin(phase),0.26*cos(phase)));
  b[k]=vec4f(clamp(u,vec3f(-5),vec3f(5)),0);
 }
@@ -6232,7 +6234,7 @@ async function initFluid3(){
   const pl=d.createPipelineLayout({bindGroupLayouts:[layout]});
   const pipelines={};for(const entryPoint of ['advect','confine','divergence','jacobi','project'])pipelines[entryPoint]=await d.createComputePipelineAsync({layout:pl,compute:{module,entryPoint}});
   const buf=(size)=>d.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
-  const f={d,shared:!!shared,layout,pipelines,v:[buf(F3C*16),buf(F3C*16)],p:[buf(F3C*4),buf(F3C*4)],div:buf(F3C*4),solid:buf(F3C*16),mask:new Float32Array(F3C*4),dummy:buf(F3C*16),uniform:d.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),stage:d.createBuffer({size:F3C*20,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),cpu:null,ox:0,oy:-5,oz:0,started:false,index:0};
+  const f={d,shared:!!shared,layout,pipelines,v:[buf(F3C*16),buf(F3C*16)],p:[buf(F3C*4),buf(F3C*4)],div:buf(F3C*4),solid:buf(F3C*16),mask:new Float32Array(F3C*4),dummy:buf(F3C*16),uniform:d.createBuffer({size:192,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),stage:d.createBuffer({size:F3C*20,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST}),cpu:null,ox:0,oy:-5,oz:0,started:false,index:0};
   fluid3=f;fluid3State='awaiting first field';
  }catch(e){fluid3Fault=String(e.message||e);console.warn('3D fluid fallback',e);}
 }
@@ -6291,7 +6293,7 @@ function stepFluid3(dt,t){
  try{
   d.pushErrorScope('validation');scoped=true;
   buildHullBoundary(f,ox,oy,oz,t);d.queue.writeBuffer(f.solid,0,f.mask);
-  d.queue.writeBuffer(f.uniform,0,new Float32Array([boat.position.x,boat.position.y,boat.position.z,step,-Math.sin(boatHeading),-Math.cos(boatHeading),Math.abs(boatSpeed),wakeAmount*hullContact,shiftX,0,shiftZ,t,ox,oy,oz,Math.min(2,breakingIntensity*whitecapIntensity)]));
+  const forcing=new Float32Array(48);forcing.set([boat.position.x,boat.position.y,boat.position.z,step,-Math.sin(boatHeading),-Math.cos(boatHeading),Math.abs(boatSpeed),wakeAmount*hullContact,shiftX,0,shiftZ,t,ox,oy,oz,Math.min(2,breakingIntensity*whitecapIntensity)*(localizedBreakerFluid?.25:1)]);if(localizedBreakerFluid){let n=0;for(const p of plungePool){if(n>=4)break;if(p.x<ox-2||p.x>ox+18||p.z<oz-2||p.z>oz+18)continue;const age=p.age/p.life,active=crestFoamPhase(age);if(active<.04)continue;const offset=Math.min(1.1,p.height*.8);const x=p.x+p.fx*offset,z=p.z+p.fz*offset;forcing.set([x,oceanHeight(x,z,t),z,p.height*active],16+n*4);forcing.set([p.fx,p.fz,p.width*.5,p.hit?1:Math.max(0,Math.min(1,(age-.30)/.45))],32+n*4);n++;}}d.queue.writeBuffer(f.uniform,0,forcing);
   const enc=d.createCommandEncoder();
   const pass=(name,a,b,p,np)=>{const group=d.createBindGroup({layout:f.layout,entries:[f.uniform,a,b,p,np,f.div,f.solid].map((buffer,binding)=>({binding,resource:{buffer}}))});const cp=enc.beginComputePass();cp.setPipeline(f.pipelines[name]);cp.setBindGroup(0,group);cp.dispatchWorkgroups(8,4,8);cp.end();};
   const a=f.v[0],b=f.v[1],p=f.p[0],q=f.p[1];
@@ -9108,7 +9110,8 @@ function startAP(p,t){
   for(let y=1.15;y<top;y+=stride){
    if(g.particles.length>=particleBudget)break;
    const speed=.45+crest*1.65,vy=crest*.65;
-   g.particles.push({x,y,z,v:[p.fx*speed,vy,p.fz*speed],c:new Float32Array(9),crestLiquid:crest>.16&&y>1.75});
+   const flow={};const wet=localizedBreakerFluid&&sampleFluid3(g.ox+x,g.oy+y,g.oz+z,flow);const blend=wet?.55:0;
+   g.particles.push({x,y,z,v:[p.fx*speed*(1-blend)+(wet?flow.x*blend:0),vy*(1-blend)+(wet?flow.y*blend:0),p.fz*speed*(1-blend)+(wet?flow.z*blend:0)],c:new Float32Array(9),crestLiquid:crest>.16&&y>1.75});
   }
  }
  apGrid=g;apOwner=p;
@@ -9139,7 +9142,7 @@ function processAPImpacts(g,t){
    const gap=y-reference,previous=p.surfaceGap;p.surfaceGap=gap;
    if(p.hullTransferred)continue;
    if(Number.isFinite(previous)&&previous>0&&gap<=0&&p.v[1]<-.8&&impacts<8){
-    const energy=Math.min(.65,-p.v[1]*.10);
+    const energy=Math.min(.65,localizedBreakerFluid?(.055*p.v[1]*p.v[1]+.015*(p.v[0]*p.v[0]+p.v[2]*p.v[2])):-p.v[1]*.10);
     if(entryAirQueue.length<12)entryAirQueue.push({x,z,energy:energy*.65,age:0});
     if(sprayImpacts.length<128)sprayImpacts.push({x,z,energy});
     emitWhitewater(x,z,t,energy,p.v[0],p.v[2]);spawnFoamParcel(x,z,Math.min(1,energy*2),p.v[0]*.3,p.v[2]*.3);impacts++;
@@ -9148,7 +9151,7 @@ function processAPImpacts(g,t){
 }
 function updateAP(dt,t){
  if(apFault||!boat||breakingMode!=='advanced'||!plungePool.length){clearAP();return;}
- if(!apOwner||!plungePool.includes(apOwner)){clearAP();startAP(plungePool[0],t);}
+ if(!apOwner||!plungePool.includes(apOwner)){clearAP();let selected=plungePool[0];if(localizedBreakerFluid){let score=-1;for(const p of plungePool){const age=p.age/p.life;const weight=p.height*(.45+.55*crestFoamPhase(age))*(p.hit?.45:1);if(weight>score){score=weight;selected=p;}}}startAP(selected,t);}
  if(!apGPU&&!apGPUFault)initAPGPU();
  if(apGPU&&!rcGPU&&!rcGPUFault)initRCGPU();
  apClock+=dt;const cadence=simTier===2?.10:simTier===1?.067:.05;
@@ -10907,7 +10910,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.33.0 volumetric fallback: '+volumeMarchFault);
+ status('28.34.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11342,4 +11345,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.33.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.34.0 -->

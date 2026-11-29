@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.44.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.44.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -660,9 +660,9 @@ function updateColorProbe(t){
       const flow=oceanTSL.attribute('shoreFoamFlow','vec2');
       const foamWarpA=vec2(foamPos.y.mul(1.2).add(foamClock.mul(.28)).sin(),foamPos.x.mul(1.0).sub(foamClock.mul(.22)).sin()).mul(.11);
       const foamWarpB=vec2(foamPos.y.mul(3.6).sub(foamClock.mul(.65)).sin(),foamPos.x.mul(3.1).add(foamClock.mul(.52)).sin()).mul(.035);
-      const drift=flow.mul(.09);
-      const foamUV1=foamPos.mul(.052).add(foamWarpA).add(foamWarpB).sub(drift);
-      const foamUV2=foamPos.mul(.118).add(foamWarpA.mul(.55)).sub(foamWarpB).sub(drift.mul(1.8));
+      const materialPos=foamPos.sub(oceanTSL.attribute('shoreFoamDisplacement','vec2'));
+      const foamUV1=materialPos.mul(.052).add(foamWarpA.mul(.65)).add(foamWarpB.mul(.65));
+      const foamUV2=materialPos.mul(.118).add(foamWarpA.mul(.35)).sub(foamWarpB.mul(.65));
       const bubbleA=foamDetailAlpha?texture(foamDetailAlpha,foamUV1).g:float(.65);
       const bubbleB=foamDetailAlpha?texture(foamDetailAlpha,foamUV2).g:float(.65);
       const bubbleFilm=bubbleA.mul(.65).add(bubbleB.mul(.35));
@@ -4690,14 +4690,30 @@ function stepShoreHydro(t){
   a.front[c]+=(target-a.front[c])*.28;
   a.speed[c]=speed;
  }
+ advanceShoreFoamCoordinates(a,elapsed);
  return a;
+}
+// Persistent material displacement, transported on the existing conservative grid.
+function advanceShoreFoamCoordinates(a,dt){
+ const N=SHORE_CELLS,C=SHORE_COLUMNS,dx=130/(C-1),n=N*C;
+ if(!a.foamDX){a.foamDX=new Float32Array(n);a.foamDZ=new Float32Array(n);a.foamNextX=new Float32Array(n);a.foamNextZ=new Float32Array(n);}
+ const sample=(field,u,v)=>{u=Math.max(0,Math.min(C-1.001,u));v=Math.max(0,Math.min(N-1.001,v));const c=Math.floor(u),j=Math.floor(v),f=u-c,g=v-j,k=c*N+j;return (field[k]*(1-g)+field[k+1]*g)*(1-f)+(field[k+N]*(1-g)+field[k+N+1]*g)*f;};
+ for(let c=0;c<C;c++){const x=-65+c*dx,slope=2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1);
+ for(let j=0;j<N;j++){const k=c*N+j,h=a.h[k];if(h<.002||a.solid[k]||a.breaker[k]<.008){a.foamNextX[k]=a.foamNextZ[k]=0;continue;}
+ const vx=Math.max(-2,Math.min(2,a.p[k]/Math.max(.015,h))),vz=Math.max(-2,Math.min(2,a.q[k]/Math.max(.015,h)));
+ const u=c-vx*dt/dx,v=j-vz*dt/SHORE_DZ;
+ const keep=Math.exp(-dt*(.16+.45*a.roller[k]));
+ a.foamNextX[k]=Math.max(-3,Math.min(3,(sample(a.foamDX,u,v)+vx*dt)*keep));
+ a.foamNextZ[k]=Math.max(-3,Math.min(3,(sample(a.foamDZ,u,v)+(vz+slope*vx)*dt)*keep));
+ }}
+ [a.foamDX,a.foamNextX]=[a.foamNextX,a.foamDX];[a.foamDZ,a.foamNextZ]=[a.foamNextZ,a.foamDZ];
 }
 // Bilinear reconstruction of the coastal solver, including the slope
 // of the bore front. Shared by the rendered surface and waterline sampler.
 const shoreSurfaceSample={height:0,sx:0,sz:0,foam:0,weight:0};
 const coastalFlowSample={};
 function sampleShoreBore(x,z,out=shoreSurfaceSample,displayTime=null){
- out.height=out.sx=out.sz=out.foam=out.air=out.roller=out.weight=out.depth=out.vx=out.vz=out.weightX=out.weightZ=0;
+ out.height=out.sx=out.sz=out.foam=out.air=out.roller=out.weight=out.depth=out.vx=out.vz=out.weightX=out.weightZ=out.foamDX=out.foamDZ=0;
  const a=shoreHydro;if(!a||Math.abs(x)>=65)return out;
  const d=z-islandCoastZ(x)-SHORE_INNER;
  if(d<0||d>=SHORE_CELLS*SHORE_DZ)return out;
@@ -4712,6 +4728,7 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample,displayTime=null){
  const near=h0+(h1-h0)*f,far=h2+(h3-h2)*f;
  const mix4=arr=>{const current=(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;if(blend===1)return current;const old=arr===a.h?a.displayPrev.h:arr===a.q?a.displayPrev.q:arr===a.p?a.displayPrev.p:arr===a.breaker?a.displayPrev.breaker:arr===a.air?a.displayPrev.air:a.displayPrev.roller;return current*blend+((old[k]*(1-f)+old[l]*f)*(1-g)+(old[m]*(1-f)+old[n]*f)*g)*(1-blend);};
  const foam=mix4(a.breaker),depth=mix4(a.h);
+ if(a.foamDX&&displayTime!==null){const bilinear=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;out.foamDX=bilinear(a.foamDX);out.foamDZ=bilinear(a.foamDZ);}
  const lateral=Math.max(0,Math.min(1,(65-Math.abs(x))/6));
  const inner=Math.max(0,Math.min(1,d/.75));
  const outer=Math.max(0,Math.min(1,(SHORE_CELLS*SHORE_DZ-d)/7.0));
@@ -5222,6 +5239,7 @@ function makeSurface(){
  const interfaceColumn=new Float32Array(nearBase.length/3*2);for(let i=0;i<interfaceColumn.length;i+=2)interfaceColumn[i]=-1;
  nearGeometry.setAttribute('interfaceColumn',new THREE.BufferAttribute(interfaceColumn,2).setUsage(THREE.DynamicDrawUsage));
  nearGeometry.setAttribute('shoreFoamFlow',new THREE.BufferAttribute(new Float32Array(interfaceColumn.length),2).setUsage(THREE.DynamicDrawUsage));
+ nearGeometry.setAttribute('shoreFoamDisplacement',new THREE.BufferAttribute(new Float32Array(interfaceColumn.length),2).setUsage(THREE.DynamicDrawUsage));
  if(!surfaceNormalMap)surfaceNormalMap=createWaveNormalMap();
  if(!surfaceFineNormalMap)surfaceFineNormalMap=createWaveNormalMap(true);
  if(!thicknessTexture)createThicknessMap();
@@ -9967,6 +9985,7 @@ function animateWaves(t){
  const filmAttribute=nearGeometry.attributes.shoreFilmOpacity,film=filmAttribute?.array;
  const interfaceAttribute=nearGeometry.attributes.interfaceColumn,interfaceData=interfaceAttribute?.array;
  const foamFlowAttribute=nearGeometry.attributes.shoreFoamFlow,foamFlowData=foamFlowAttribute?.array;
+ const foamDisplacementAttribute=nearGeometry.attributes.shoreFoamDisplacement,foamDisplacementData=foamDisplacementAttribute?.array;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
  const crestGate=gpuCrestReconstruction?offshoreGPU?.crestGate:null;if(crestGate)crestGate.fill(0);
@@ -9987,6 +10006,7 @@ function animateWaves(t){
   if(film)film[i/3]=1;
   if(interfaceData){interfaceData[i/3*2]=-1;interfaceData[i/3*2+1]=0;}
   if(foamFlowData){foamFlowData[i/3*2]=0;foamFlowData[i/3*2+1]=0;}
+  if(foamDisplacementData){foamDisplacementData[i/3*2]=0;foamDisplacementData[i/3*2+1]=0;}
   if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
   if(meshData.gpuTintReady)meshData.gpuTintReady[i/3]=0;
   let cached=coastCache[i/3];
@@ -10027,6 +10047,7 @@ function animateWaves(t){
    const localDepth=beach?swashContactDepth:d+(bore.depth-d)*opticalBlend;
    if(interfaceData){const thin=Math.max(0,1-localDepth/.18),velocity=Math.min(1,Math.hypot(bore.vx,bore.vz)/.65),activeFront=Math.max(advance,velocity*.75);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.26+.78*thin*(.30+.70*activeFront))+bore.roller*.78+bore.air*.18)*bore.weight*foamStrength*(1-.55*retreat));}
    if(foamFlowData){foamFlowData[i/3*2]=Math.max(-2,Math.min(2,bore.vx));foamFlowData[i/3*2+1]=Math.max(-2,Math.min(2,bore.vz));}
+   if(foamDisplacementData){foamDisplacementData[i/3*2]=bore.foamDX;foamDisplacementData[i/3*2+1]=bore.foamDZ;}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
    const thinFilm=Math.max(0,1-localDepth/.20);
@@ -10143,6 +10164,7 @@ function animateWaves(t){
  if(filmAttribute)filmAttribute.needsUpdate=true;
  if(interfaceData)interfaceAttribute.needsUpdate=true;
  if(foamFlowAttribute)foamFlowAttribute.needsUpdate=true;
+ if(foamDisplacementAttribute)foamDisplacementAttribute.needsUpdate=true;
  nearGeometry.attributes.normal.needsUpdate=true;
 }
 
@@ -11369,7 +11391,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.44.2 volumetric fallback: '+volumeMarchFault);
+ status('28.44.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11806,4 +11828,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.44.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.44.3 -->

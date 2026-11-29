@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.4 Local scene reflections</title>
+<title>Rift Water Lab · WebGPU 28.19.5 Motion-aware reflection quality</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -290,15 +290,24 @@ let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
 const localSceneReflection=!new URLSearchParams(location.search).has('noSceneReflection');
+const refinedSceneReflection=!new URLSearchParams(location.search).has('oldReflectionQuality');
+let reflectionPose=null,reflectionBoatPose=null,reflectionQuaternion=null,reflectionPixel=null;
 let surfaceMirror=null,surfaceMirrorCamera=null,surfaceMirrorMatrix=null,surfaceMirrorWeight=null,surfaceMirrorLast=-100,surfaceMirrorFault=false;
 function setupSurfaceMirror(){
  if(!localSceneReflection||surfaceMirror||surfaceMirrorFault||!oceanTSL)return;
- try{surfaceMirror=new THREE.RenderTarget(384,216,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});surfaceMirrorCamera=new THREE.PerspectiveCamera();surfaceMirrorMatrix=oceanTSL.uniform(new THREE.Matrix4());surfaceMirrorWeight=oceanTSL.uniform(0);}catch(e){surfaceMirrorFault=true;console.warn('Surface mirror fallback',e);}
+ try{surfaceMirror=new THREE.RenderTarget(384,216,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});surfaceMirrorCamera=new THREE.PerspectiveCamera();surfaceMirrorMatrix=oceanTSL.uniform(new THREE.Matrix4());surfaceMirrorWeight=oceanTSL.uniform(0);reflectionPixel=oceanTSL.uniform(new THREE.Vector2(1/384,1/216));reflectionPose=new THREE.Vector3();reflectionBoatPose=new THREE.Vector3();reflectionQuaternion=new THREE.Quaternion();}catch(e){surfaceMirrorFault=true;console.warn('Surface mirror fallback',e);}
 }
 function updateSurfaceMirror(t){
  if(!surfaceMirrorWeight)return;
  if(surfaceMirrorFault||underwaterBlend>.08||reflectionMode!=='enhanced'||!boat){surfaceMirrorWeight.value=0;return;}
- if(t-surfaceMirrorLast<(simTier===2?.25:simTier===1?.17:.12))return;
+ const age=t-surfaceMirrorLast;
+ const motion=reflectionPose.distanceTo(camera.position),boatMotion=reflectionBoatPose.distanceTo(boat.position),turn=reflectionQuaternion.angleTo(camera.quaternion);
+ const urgent=motion>.28||boatMotion>.22||turn>.065;
+ const interval=simTier===2?.25:simTier===1?.17:.12;
+ if(age<(refinedSceneReflection&&urgent?interval*.65:interval)){
+  if(refinedSceneReflection)surfaceMirrorWeight.value=Math.max(.15,1-Math.max(motion*.25,boatMotion*.35,turn*2));
+  return;
+ }
  const previous=renderer.getRenderTarget(),hidden=[],shadow=mainSun?.shadow?.autoUpdate,shadowAuto=renderer.shadowMap?.autoUpdate;
  try{
   const plane=0;camera.updateMatrixWorld(true);surfaceMirrorCamera.copy(camera,false);
@@ -306,13 +315,20 @@ function updateSurfaceMirror(t){
   const direction=camera.getWorldDirection(new THREE.Vector3());direction.y=-direction.y;
   const up=new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion);up.y=-up.y;
   surfaceMirrorCamera.up.copy(up);surfaceMirrorCamera.lookAt(surfaceMirrorCamera.position.clone().add(direction));surfaceMirrorCamera.updateMatrixWorld(true);surfaceMirrorCamera.updateProjectionMatrix();
-  const w=simTier===2?256:simTier===1?320:384,h=Math.max(96,Math.round(w/camera.aspect));
+  const w=refinedSceneReflection?(simTier===2?288:simTier===1?384:512):(simTier===2?256:simTier===1?320:384),h=Math.max(96,Math.round(w/camera.aspect));
   if(surfaceMirror.width!==w||surfaceMirror.height!==h)surfaceMirror.setSize(w,h);
-  for(const obj of scene.children){if(obj.visible&&!obj.isLight&&!obj.isCamera&&obj!==boat&&obj!==skyDome&&!obj.userData.surfaceReflectionObject){hidden.push(obj);obj.visible=false;}}
+  for(const obj of scene.children){if(obj.visible&&!obj.isLight&&!obj.isCamera&&obj!==boat&&obj!==skyDome&&!obj.userData.surfaceReflectionObject&&!(refinedSceneReflection&&obj===waterFloor)){hidden.push(obj);obj.visible=false;}}
+  // Include only exposed reef rocks from the underwater group, not the seabed itself.
+  const floorMat=waterFloor?.material, floorMaterialVisible=floorMat?.visible;
+  const reefHidden=[];
+  if(refinedSceneReflection&&waterFloor?.visible){if(floorMat)floorMat.visible=false;for(const child of underwaterObjects?.children||[]){if(child.visible&&!surfaceFoamObjects.some(o=>o.mesh===child)){reefHidden.push(child);child.visible=false;}}}
+  try{
   if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;
   renderer.setRenderTarget(surfaceMirror);renderer.clear();const pending=renderer.render(scene,surfaceMirrorCamera);
   if(pending?.catch)pending.catch(e=>{surfaceMirrorFault=true;surfaceMirrorWeight.value=0;console.warn('Surface reflection rejected',e);});
   surfaceMirrorMatrix.value.multiplyMatrices(surfaceMirrorCamera.projectionMatrix,surfaceMirrorCamera.matrixWorldInverse);surfaceMirrorWeight.value=1;surfaceMirrorLast=t;
+  reflectionPose.copy(camera.position);reflectionBoatPose.copy(boat.position);reflectionQuaternion.copy(camera.quaternion);reflectionPixel.value.set(1/w,1/h);
+  }finally{if(floorMat&&floorMaterialVisible!==undefined)floorMat.visible=floorMaterialVisible;for(const child of reefHidden)child.visible=true;}
  }catch(e){surfaceMirrorFault=true;surfaceMirrorWeight.value=0;console.warn('Surface reflection fallback',e);}
  finally{renderer.setRenderTarget(previous);for(const obj of hidden)obj.visible=true;if(renderer.shadowMap&&shadowAuto!==undefined)renderer.shadowMap.autoUpdate=shadowAuto;if(mainSun?.shadow&&shadow!==undefined)mainSun.shadow.autoUpdate=shadow;}
 }
@@ -557,7 +573,15 @@ function updateColorProbe(t){
        const uv=vec2(projected.x.mul(.5).add(.5),float(.5).sub(projected.y.mul(.5))).add(opticalNormal.xy.mul(.035));
        const edge=uv.min(float(1).sub(uv));
        const weight=soft(.015,.12,edge.x.min(edge.y)).mul(soft(.01,.2,clip.w)).mul(surfaceMirrorWeight).mul(.82);
-       const reflection=texture(surfaceMirror.texture,uv.clamp(.002,.998)).rgb;
+       let reflection=texture(surfaceMirror.texture,uv.clamp(.002,.998)).rgb;
+       if(refinedSceneReflection&&reflectionPixel){
+        const roughness=unresolvedSlope.sqrt().mul(9).add(soft(8,70,positionView.length()).mul(1.5)).add(.35).clamp(.35,3);
+        const spread=reflectionPixel.mul(roughness);
+        const dx=vec2(spread.x,0),dy=vec2(0,spread.y);
+        const filtered=texture(surfaceMirror.texture,uv.add(dx).clamp(.002,.998)).rgb.add(texture(surfaceMirror.texture,uv.sub(dx).clamp(.002,.998)).rgb).add(texture(surfaceMirror.texture,uv.add(dy).clamp(.002,.998)).rgb).add(texture(surfaceMirror.texture,uv.sub(dy).clamp(.002,.998)).rgb).mul(.25);
+        const blur=soft(.6,2.8,roughness).mul(.65);
+        reflection=reflection.mul(float(1).sub(blur)).add(filtered.mul(blur));
+       }
        reflectedSky=reflectedSky.mul(float(1).sub(weight)).add(reflection.mul(weight));
       }
       let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(faceVisibility));
@@ -10661,4 +10685,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.5 -->

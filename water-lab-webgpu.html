@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.21.0 GPU 3D sediment transport</title>
+<title>Rift Water Lab · WebGPU 28.21.1 Shared GPU hydrodynamic transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.21.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.21.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2456,6 +2456,7 @@ let lightAtlas=null,lightPixels=null,lightControls=null,lightGPU=null,lightStart
 const lightFieldEnabled=!new URLSearchParams(location.search).has('noLightField');
 
 // Island-fixed sediment grid: 64 x 64 x 12, 2 m horizontal / 0.6 m vertical.
+const unifiedHydrodynamics=!new URLSearchParams(location.search).has('separateHydrodynamics');
 const sedimentTransportEnabled=variableWaterMatter&&!new URLSearchParams(location.search).has('noSedimentTransport');
 const SED_N=64,SED_L=12,SED_SPAN=128,SED_DZ=.6,SED_BYTES=SED_N*SED_N*SED_L*4;
 let sedimentAtlas=null,sedimentControls=null,sedimentGPU=null,sedimentStarting=false,sedimentFault='';
@@ -2471,6 +2472,10 @@ const N:u32=64u;const L:u32=12u;const PL:u32=N*N;
 @group(0) @binding(1) var<storage,read_write> next:array<f32>;
 @group(0) @binding(2) var<storage,read_write> packed:array<u32>;
 @group(0) @binding(3) var<storage,read> cfg:array<f32>;
+@group(0) @binding(4) var<storage,read> hydro:array<vec4f>;
+@group(0) @binding(5) var<storage,read> solid:array<vec4f>;
+fn hydroTap(q:vec3i)->vec4f{let c=clamp(q,vec3i(0),vec3i(31,15,31));let k=u32(c.x+32*(c.y+16*c.z));return select(hydro[k],vec4f(0.0),solid[k].w>0.5);}
+fn hydroSample(q:vec3f)->vec4f{let i=vec3i(floor(q));let f=fract(q);let a=mix(mix(hydroTap(i),hydroTap(i+vec3i(1,0,0)),f.x),mix(hydroTap(i+vec3i(0,1,0)),hydroTap(i+vec3i(1,1,0)),f.x),f.y);let b=mix(mix(hydroTap(i+vec3i(0,0,1)),hydroTap(i+vec3i(1,0,1)),f.x),mix(hydroTap(i+vec3i(0,1,1)),hydroTap(i+vec3i(1,1,1)),f.x),f.y);return mix(a,b,f.z);}
 fn coast(x:f32)->f32{return -39.0+x*x/155.0+1.05*sin(x*0.105)+0.42*sin(x*0.235+1.1);}
 fn bed(x:f32,z:f32)->f32{
  let off=z-coast(x)-20.18;
@@ -2498,12 +2503,21 @@ fn evolve(@builtin(global_invocation_id) id:vec3u){
  let surf=(1.0-smoothstep(3.0,24.0,off))*exp(-depth*0.18);
  let orbital=sin(x*0.17+z*0.24-t*1.2)*wave*surf;
  let wake=exp(-dot(vec2f(x-cfg[3],z-cfg[4]),vec2f(x-cfg[3],z-cfg[4]))/28.0)*cfg[5]*exp(-depth*0.5);
- let turbulence=clamp(abs(orbital)*0.55+wake*0.35,0.0,1.5);
- let velocity=vec3f(0.18+0.42*orbital,0.13+0.35*orbital,0.045-turbulence*0.19);
+ var turbulence=clamp(abs(orbital)*0.55+wake*0.35,0.0,1.5);
+ var velocity=vec3f(0.18+0.42*orbital,0.13+0.35*orbital,0.045-turbulence*0.19);
+ // Directly sample the pressure-projected local hydrodynamic grid used by foam and bubbles.
+ let q=(vec3f(x,-depth,z)-vec3f(cfg[6],cfg[7],cfg[8]))/max(0.01,cfg[9]);
+ if(cfg[10]>0.5&&all(q>=vec3f(0.0))&&all(q<vec3f(31.0,15.0,31.0))){
+  let edge=min(min(q.x,31.0-q.x),min(q.z,31.0-q.z));
+  let w=smoothstep(0.0,3.0,edge)*smoothstep(0.0,2.0,q.y)*smoothstep(0.0,2.0,15.0-q.y);
+  let v=hydroSample(q);let resolved=vec3f(v.x,v.z,-v.y+0.045);
+  velocity=mix(velocity,clamp(resolved,vec3f(-4.0),vec3f(4.0)),w);
+  turbulence=mix(turbulence,clamp(v.w*0.32+length(v.xyz)*0.12,0.0,2.0),w);
+ }
  let grid=vec3f(id);
  let adv=sample(grid-velocity*dt/vec3f(2.0,2.0,0.6));
  let nearBed=exp(-max(0.0,h-depth)*1.6);
- let resuspend=nearBed*surf*max(0.0,wave*0.4+abs(orbital)*0.8-0.12)*0.12+wake*nearBed*0.06;
+ let resuspend=nearBed*surf*max(0.0,wave*0.4+abs(orbital)*0.8-0.12)*0.12+wake*nearBed*0.06+nearBed*max(0.0,turbulence-0.15)*0.065;
  let i=vec3i(id);
  let avg=(get(i.x-1,i.y,i.z)+get(i.x+1,i.y,i.z)+get(i.x,i.y-1,i.z)+get(i.x,i.y+1,i.z)+get(i.x,i.y,i.z-1)+get(i.x,i.y,i.z+1))/6.0;
  let mixed=mix(adv,avg,clamp(dt*(0.06+0.30*turbulence),0.0,0.25));
@@ -2519,12 +2533,13 @@ async function initSedimentGPU(d){
   if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
   const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:m,entryPoint:'evolve'}});
   const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
-  const a=d.createBuffer({size:SED_BYTES,usage}),b=d.createBuffer({size:SED_BYTES,usage}),packed=d.createBuffer({size:SED_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC}),cfg=d.createBuffer({size:32,usage});
-  const bind=(prev,next)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[prev,next,packed,cfg].map((buffer,binding)=>({binding,resource:{buffer}}))});
+  const a=d.createBuffer({size:SED_BYTES,usage}),b=d.createBuffer({size:SED_BYTES,usage}),packed=d.createBuffer({size:SED_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC}),cfg=d.createBuffer({size:48,usage});
+  const dummy=d.createBuffer({size:32*16*32*16,usage});
+  const bind=(prev,next,velocity,mask)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[prev,next,packed,cfg,velocity,mask].map((buffer,binding)=>({binding,resource:{buffer}}))});
   await renderer.initTexture(sedimentAtlas);
   const native=renderer.backend.get(sedimentAtlas)?.texture;
   if(!native||native.format!=='rgba8unorm'||!(native.usage&GPUTextureUsage.COPY_DST))throw Error('Sediment texture direct path unavailable');
-  sedimentGPU={d,pipeline,a,b,packed,cfg,ab:bind(a,b),ba:bind(b,a),native,flip:false,last:-1,pending:false};
+  sedimentGPU={d,pipeline,a,b,packed,cfg,dummy,bind,ab:bind(a,b,dummy,dummy),ba:bind(b,a,dummy,dummy),native,flip:false,last:-1,pending:false};
  }catch(e){sedimentFault=String(e?.message||e);console.warn('Sediment transport fallback',e);}
  finally{sedimentStarting=false;}
 }
@@ -2535,11 +2550,12 @@ function updateSedimentGPU(t){
  const g=sedimentGPU;if(g.pending||t-g.last<.15)return;
  if(renderer.backend.get(sedimentAtlas)?.texture!==g.native){sedimentControls.value=0;return;}
  const dt=g.last<0?.15:Math.min(.25,Math.max(.02,t-g.last));
- const speed=boat?Math.min(2,Math.abs(Number($('boatSpeed')?.textContent?.match(/[0-9.]+/)?.[0]||0))):0;
+ const speed=boat?Math.min(2,Math.abs(boatSpeed)*hullContact):0;
+ const f=unifiedHydrodynamics&&fluid3?.d===d&&fluid3.started&&fluid3Frames>0&&!fluid3Fault?fluid3:null;
  try{
-  d.queue.writeBuffer(g.cfg,0,new Float32Array([dt,t,waveHeight,boat?.position.x??1000,boat?.position.z??1000,speed,0,0]));
+  d.queue.writeBuffer(g.cfg,0,new Float32Array([dt,t,waveHeight,boat?.position.x??1000,boat?.position.z??1000,speed,f?.ox??0,f?.oy??0,f?.oz??0,F3H,f?1:0,0]));
   d.pushErrorScope('validation');
-  const enc=d.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(g.pipeline);pass.setBindGroup(0,g.flip?g.ba:g.ab);pass.dispatchWorkgroups(8,8,SED_L);pass.end();
+  const enc=d.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(g.pipeline);pass.setBindGroup(0,f?g.bind(g.flip?g.b:g.a,g.flip?g.a:g.b,f.v[0],f.solid):(g.flip?g.ba:g.ab));pass.dispatchWorkgroups(8,8,SED_L);pass.end();
   enc.copyBufferToTexture({buffer:g.packed,bytesPerRow:SED_N*4,rowsPerImage:SED_N*SED_L},{texture:g.native},{width:SED_N,height:SED_N*SED_L,depthOrArrayLayers:1});
   d.queue.submit([enc.finish()]);g.pending=true;g.flip=!g.flip;g.last=t;
   d.popErrorScope().then(e=>{if(e){sedimentFault=e.message;sedimentControls.value=0;}else sedimentControls.value=1;}).catch(e=>{sedimentFault=String(e);sedimentControls.value=0;}).finally(()=>{g.pending=false;});
@@ -2551,7 +2567,7 @@ function sampleSediment(point){
  const q=vec2(point.x.add(64).div(128),point.z.add(32).div(128));
  const depth=point.y.negate();
  const layer=depth.div(.6).sub(.5).clamp(0,SED_L-1),lo=layer.floor(),hi=lo.add(1).min(SED_L-1);
- const px=q.clamp(0,1).mul(SED_N-1).add(.5);
+ const px=q.mul(SED_N).clamp(.5,SED_N-.5);
  const a=texture(sedimentAtlas,vec2(px.x.div(SED_N),px.y.add(lo.mul(SED_N)).div(SED_N*SED_L))).r;
  const b=texture(sedimentAtlas,vec2(px.x.div(SED_N),px.y.add(hi.mul(SED_N)).div(SED_N*SED_L))).r;
  const edge=smoothstep(0,.04,q.x).mul(smoothstep(0,.04,q.y)).mul(float(1).sub(smoothstep(.96,1,q.x))).mul(float(1).sub(smoothstep(.96,1,q.y)));
@@ -10764,7 +10780,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.21.0 volumetric fallback: '+volumeMarchFault);
+ status('28.21.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11196,4 +11212,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.21.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.21.1 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.39.2 Density dependent volumetric whitewater lighting</title>
+<title>Rift Water Lab · WebGPU 28.39.3 Flow-advected coastal foam material</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.39.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.39.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4678,7 +4678,7 @@ function createContinuousSurf(){
  g.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage));
  // Foam only: no dielectric highlights, transmission or extra environment sampling.
  if(!foamDetailAlpha)foamDetailAlpha=makeFoamDetailAlpha();
- const foamUV=new Float32Array(n*2);for(let k=0;k<n;k++){foamUV[k*2]=p[k*3]/9.7;foamUV[k*2+1]=p[k*3+2]/9.7;}g.setAttribute('uv1',new THREE.BufferAttribute(foamUV,2));
+ const foamUV=new Float32Array(n*2);for(let k=0;k<n;k++){foamUV[k*2]=p[k*3]/9.7;foamUV[k*2+1]=p[k*3+2]/9.7;}g.setAttribute('uv1',new THREE.BufferAttribute(foamUV,2).setUsage(THREE.DynamicDrawUsage));g.userData.foamRest=foamUV.slice();g.userData.foamBack=new Float32Array(n*2);
  const mat=new THREE.MeshBasicMaterial({color:0xffffff,vertexColors:true,alphaMap:foamDetailAlpha,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,forceSinglePass:true,alphaTest:.025,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
  shoreContinuousMesh=new THREE.Mesh(g,mat);shoreContinuousMesh.frustumCulled=false;shoreContinuousMesh.renderOrder=2;scene.add(shoreContinuousMesh);
  // Cache stationary terrain and interpolation coordinates.
@@ -4692,6 +4692,11 @@ function updateContinuousSurf(t){
  if(!shoreContinuousMesh||!shoreHydro||t-surfLast<(simTier===2?.12:.085))return;
  surfLast=t;
  const g=shoreContinuousMesh.geometry,p=g.attributes.position,c=g.attributes.color,bed=g.userData.bed;
+ const uv=g.attributes.uv1,back=g.userData.foamBack,rest=g.userData.foamRest;
+ back.set(uv.array);
+ const dt=Math.min(.15,Math.max(0,t-(g.userData.foamTime??t)));g.userData.foamTime=t;
+ const dx=130/SURF_X,dz=(SURF_OUT-SURF_IN)/SURF_Z;
+ const sampleUV=(i,j,a)=>{i=Math.max(0,Math.min(SURF_X-.001,i));j=Math.max(0,Math.min(SURF_Z-.001,j));const u=Math.floor(i),v=Math.floor(j),f=i-u,h=j-v,k=(u*(SURF_Z+1)+v)*2+a,r=(SURF_Z+1)*2;return (back[k]*(1-h)+back[k+2]*h)*(1-f)+(back[k+r]*(1-h)+back[k+r+2]*h)*f;};
  const actor=walkMode&&player?player:boat;
  const clamp=v=>Math.max(0,Math.min(1,v));
  const smooth=v=>{v=clamp(v);return v*v*(3-2*v);};
@@ -4700,12 +4705,18 @@ function updateContinuousSurf(t){
   const local=actor?1-smooth((Math.abs(x-actor.position.x)-22)/18):1;
   for(let j=0;j<=SURF_Z;j++){
    const k=i*(SURF_Z+1)+j,off=SURF_IN+(SURF_OUT-SURF_IN)*j/SURF_Z,z=coast+off;
-   if(local<.001){c.setXYZW(k,0,0,0,0);continue;}
+   if(local<.001){c.setXYZW(k,0,0,0,0);uv.setXY(k,rest[k*2],rest[k*2+1]);continue;}
    const b=sampleShoreBore(x,z,surfSample);
    const foam=clamp((b.foam*.85+b.roller*.22)*foamStrength);
-   if(b.depth<.003||foam<.035||b.weight<.01){p.setY(k,bed[k]-.015);c.setXYZW(k,0,0,0,0);continue;}
+   if(b.depth<.003||foam<.035||b.weight<.01){p.setY(k,bed[k]-.015);c.setXYZW(k,0,0,0,0);uv.setXY(k,rest[k*2],rest[k*2+1]);continue;}
    const thin=1-smooth(b.depth/.20),advancing=smooth(-b.vz/.55),draining=smooth(b.vz/.55);
-   const ax=x-t*b.vx*.4,az=z-t*b.vz*.4;
+   // Backtrace persistent material coordinates through the coastal velocity field.
+   const coastSlope=2*x/155+1.05*.105*Math.cos(x*.105)+.42*.235*Math.cos(x*.235+1.1);
+   const bi=i-b.vx*dt/dx,bj=j-(b.vz-coastSlope*b.vx)*dt/dz;
+   const renew=1-Math.exp(-dt*(.12+.65*b.roller));
+   const u=sampleUV(bi,bj,0)*(1-renew)+rest[k*2]*renew,v=sampleUV(bi,bj,1)*(1-renew)+rest[k*2+1]*renew;
+   uv.setXY(k,u,v);
+   const ax=u*9.7,az=v*9.7;
    const warp=wwNoise(ax*.8,az*.8,71)-.5;
    const grain=wwNoise(ax*2.1+warp,az*(2.8-1.5*draining)-warp,92);
    const lace=1-smooth(Math.abs(grain-.5)*4.8);
@@ -4714,11 +4725,14 @@ function updateContinuousSurf(t){
    const surface=off<=20.18?bed[k]+b.depth:b.height;
    p.setY(k,Math.max(bed[k]+.003,surface+.006));
    const core=smooth((b.roller*.65+b.air*.35+foam*.5-.12)/.65);
-   const brightness=.70+.24*core;
+   const facing=Math.max(.15,Math.min(1,(35-16*b.sx-8*b.sz)/(Math.hypot(16,35,8)*Math.hypot(1,b.sx,b.sz))));
+   const opticalDepth=b.air*.9+b.roller*.45;
+   const direct=Math.exp(-opticalDepth*.65),light=.55+.30*facing*direct+.15*(1-direct);
+   const brightness=(.76+.24*core)*light;
    c.setXYZW(k,brightness*.95,brightness,Math.min(1,brightness*1.025),coverage);
   }
  }
- p.needsUpdate=true;c.needsUpdate=true;
+ p.needsUpdate=true;c.needsUpdate=true;uv.needsUpdate=true;
 }
 const sandMoistureSample={};
 function updateTropicalShoreline(t){
@@ -11063,7 +11077,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.39.2 volumetric fallback: '+volumeMarchFault);
+ status('28.39.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11498,4 +11512,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.39.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.39.3 -->

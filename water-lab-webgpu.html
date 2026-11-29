@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.3 Refracted volumetric sun rays</title>
+<title>Rift Water Lab · WebGPU 28.20.4 GPU photon volumetric radiance field</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.4</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2438,6 +2438,7 @@ function buildUnderwaterScene(){
 }
 // Refine the same bounded light volume, concentrating vertical samples
 // near the surface. Low-resolution comparison remains available by URL.
+const photonRadiance3D=!new URLSearchParams(location.search).has('oldRadianceField');
 const LIGHT_FINE=!new URLSearchParams(location.search).has('coarseLightField');
 const LIGHT_N=LIGHT_FINE?128:96,LIGHT_LAYERS=LIGHT_FINE?8:6,LIGHT_BYTES=LIGHT_N*LIGHT_N*LIGHT_LAYERS*4;
 const LIGHT_DEPTHS=LIGHT_FINE?[.12,.65,1.6,3.4,5,7,9.2,11.25]:[.12,1.5,3.5,6.75,8.75,10.75];
@@ -2474,9 +2475,10 @@ function sampleLightField(position){
  // photon reconstruction. Interpolate both fields identically in world depth.
  const diffuse=a.g.add(b.g.sub(a.g).mul(layer.sub(lo)));
  const finePhoton=a.b.add(b.b.sub(a.b).mul(layer.sub(lo)));
+ const radiance=photonRadiance3D?a.a.add(b.a.sub(a.a).mul(layer.sub(lo))):diffuse;
  const mask=float(1).sub(smoothstep(.28,.46,q.length())).mul(smoothstep(.025,.18,depth)).mul(float(1).sub(smoothstep(LIGHT_DEPTHS[LIGHT_LAYERS-2],LIGHT_DEPTHS[LIGHT_LAYERS-1]+1,depth))).mul(u.w);
  const focusFade=float(1).sub(smoothstep(3,8,depth));
- return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,finePhoton:finePhoton.mul(focusFade)};
+ return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,radiance,finePhoton:finePhoton.mul(focusFade)};
 }
 // A small orthographic optical blocker atlas. Each texel stores the highest
 // solid intersection along the mean refracted sunlight direction.
@@ -3036,7 +3038,27 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
   let excessFine=max(0.0,stable-max(expected*0.92,broad*0.82));
   finePhoton=u32(round(255.0*clamp((1.0-exp(-excessFine*2.2))*mix(0.45,1.0,continuity),0.0,1.0)));
  }
- result[k]=v|(diffuse<<8u)|(finePhoton<<16u)|0xff000000u;
+ // Reconstruct a low-frequency 3D radiance proxy from adjacent photon strata.
+ // Normalize each neighbor to the current depth before mixing to avoid vertical light leaks.
+ var volumeEnergy=broad;
+ if(${photonRadiance3D?'true':'false'}){
+  var sum=broad*2.0;var weights=2.0;
+  if(id.z>0u){
+   let dz=depths[id.z]-depths[id.z-1u];
+   let neighbor=f32(atomicLoad(&energy[k-N*N]))/65536.0;
+   let w=exp(-dz*0.65);
+   sum+=min(neighbor*exp(-dz*p[6]),broad*2.0+0.15)*w;weights+=w;
+  }
+  if(id.z+1u<${LIGHT_LAYERS}u){
+   let dz=depths[id.z+1u]-depths[id.z];
+   let neighbor=f32(atomicLoad(&energy[k+N*N]))/65536.0;
+   let w=exp(-dz*0.65);
+   sum+=min(neighbor*exp(min(dz*p[6],0.8)),broad*2.0+0.15)*w;weights+=w;
+  }
+  volumeEnergy=mix(broad,sum/weights,0.65);
+ }
+ let radiance=u32(round(255.0*clamp(1.0-exp(-volumeEnergy*0.75),0.0,1.0)));
+ result[k]=v|(diffuse<<8u)|(finePhoton<<16u)|(radiance<<24u);
 }
 `;
 }
@@ -10316,7 +10338,7 @@ function buildVolumeMarch(composed,sceneDepth){
    if(spatial)wetDistance.addAssign(wetStep);
    const transport=adaptiveSpectralVolume?spectralEye.mul(spectralIntegral).mul(field.mask).mul(spatial?float(1):wet).mul(controls.x):vec3(field.mask.mul(wet).mul(startTransmission).mul(integral).mul(controls.x));
    // Broad irradiance dominates the water column; fine photon contrast belongs on receivers.
-   const broadEnergy=field.diffuse.mul(.78).add(field.energy.mul(.22)).clamp(0,1);
+   const broadEnergy=(photonRadiance3D?field.radiance:field.diffuse).mul(.78).add(field.energy.mul(.22)).clamp(0,1);
    const energy=broadEnergy.mul(phase).mul(transport).mul(visibility).mul(interfaceVisibility);
    // Second-order scattering surrogate: broad local irradiance redistributed
    // into a nearly isotropic lobe, including a bounded fill behind blockers.
@@ -10332,13 +10354,13 @@ function buildVolumeMarch(composed,sceneDepth){
     // Progressively isotropic phase; broad irradiance rather than sharp caustic peaks.
     const phase2=phase.mul(.30).add(.70),phase3=phase.mul(.10).add(.90);
     const higher=order2.mul(phase2).add(order3.mul(phase3)).add(order4);
-    const fill=field.diffuse.mul(float(.24).add(visibility.mul(.76))).mul(indirectScatterNode.clamp(0,1.5));
+    const fill=(photonRadiance3D?field.radiance:field.diffuse).mul(float(.24).add(visibility.mul(.76))).mul(indirectScatterNode.clamp(0,1.5));
     const diffuse=vec3(.72,.96,1).mul(spectral).mul(higher).mul(fill).mul(transport).mul(.85);
     const direct=vec3(.72,.96,1).mul(spectral).mul(energy).mul(albedo);
     // Preserve the established first-order brightness while adding bounded diffuse energy.
     accumulated.addAssign(direct.mul(.55).add(vec3(.72,.96,1).mul(spectral).mul(energy).mul(.45)).add(diffuse));
    }else{
-    const indirect=field.diffuse.mul(scatterProbability).mul(indirectScatterNode)
+    const indirect=(photonRadiance3D?field.radiance:field.diffuse).mul(scatterProbability).mul(indirectScatterNode)
      .mul(float(.32).add(visibility.mul(.35))).mul(transport).mul(.28);
     accumulated.addAssign(vec3(.72,.96,1).mul(spectral).mul(energy)
      .add(vec3(.38,.78,.89).mul(spectral).mul(indirect)));
@@ -10375,7 +10397,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.3 volumetric fallback: '+volumeMarchFault);
+ status('28.20.4 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10807,4 +10829,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.4 -->

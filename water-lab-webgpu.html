@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.41.0 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.41.1 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.41.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4513,13 +4513,13 @@ function stepShoreHydro(t){
   const x=-65+130*c/(SHORE_COLUMNS-1),coast=islandCoastZ(x);
   // Sample incoming swell outside the heavily attenuated surf zone.
   const boundary=coast+SHORE_INNER+SHORE_CELLS*SHORE_DZ;
-  const incoming=waveField(x,boundary+18,t,{}),d=Math.max(.18,-a.bed[c*N+N-1]);
-  const farSwell=coastalSwell(x,boundary+18,t,{}),rear=coastalSwell(x,boundary,t,{});
+  const incoming=waveField(x,boundary,t,{}),d=Math.max(.18,-a.bed[c*N+N-1]);
+  const farSwell=coastalSwell(x,boundary,t,{}),rear=farSwell;
   // Undo the visual shoreline attenuation before feeding incident energy into the physical solver.
-  const incidentAmplitude=(incoming.height-farSwell.height)/Math.max(.55,shorelineWaveFactor(x,boundary+18));
+  const incidentAmplitude=(incoming.height-farSwell.height)/Math.max(.55,shorelineWaveFactor(x,boundary));
   const gain=Math.min(1.35,Math.pow(3.5/d,.20)*1.05);
   const limit=Math.min(.42,d*.36);
-  const eta=Math.max(-Math.min(.27,d*.42),Math.min(limit,incidentAmplitude*gain*.75+rear.driver*.72));
+  const eta=Math.max(-Math.min(.27,d*.42),Math.min(limit,incoming.height*.85+incidentAmplitude*gain*.10+rear.driver*.05));
   a.forcing[c]=eta;
   a.incident[c]=-eta*Math.sqrt(9.81/d);
 
@@ -4658,7 +4658,7 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
  const near=h0+(h1-h0)*f,far=h2+(h3-h2)*f;
  const mix4=arr=>(arr[k]*(1-f)+arr[l]*f)*(1-g)+(arr[m]*(1-f)+arr[n]*f)*g;
  const foam=mix4(a.breaker),depth=mix4(a.h);
- const edge=Math.min(1,(65-Math.abs(x))/6,d/.75,(SHORE_CELLS*SHORE_DZ-d)/2.5);
+ const edge=Math.min(1,(65-Math.abs(x))/6,d/.75,(SHORE_CELLS*SHORE_DZ-d)/7.0);
  const wet=Math.min(1,depth/.004);
  const e=Math.max(0,edge);
  out.weight=e*e*(3-2*e)*wet;
@@ -8642,7 +8642,7 @@ function rcSurfaceOffset(x,z){if(!rcIntegrated||!rcHeightOwner)return 0;const u=
 function clearReconstruction(){rcHeightTarget.fill(0);rcOwner=null;rcLast=-100;rcTriangles=0;if(rcMesh)rcMesh.visible=false;}
 function updateReconstruction(g,t){
  if(rcFault||new URLSearchParams(location.search).has('noReconstruct'))return;
- if(rcOwner===g&&t-rcLast<(simTier===2?.22:.13))return;
+ if(rcOwner===g&&t-rcLast<(g.coastal?(simTier===2?.16:.085):(simTier===2?.22:.13)))return;
  try{
   const integrated=rcIntegrated&&!g.coastal;
   if(!integrated&&!rcMesh)rcCreate();rcOwner=g;rcLast=t;
@@ -9913,7 +9913,9 @@ function animateWaves(t){
   if(!cached){const ax=px+meshData.coastCacheX,az=pz+meshData.coastCacheZ;cached=coastalWavePhase(ax,az,{});if(cached.distance<65)cached.depth=seabedDepth(ax,az,cached.distance);cached.phaseData=new Float64Array(phaseWaves.length*2);for(let k=0;k<phaseWaves.length;k++){const w=phaseWaves[k],baseWave=k<waveComponents.length,p=w.kx*(ax+(baseWave?cached.shiftX:0))+w.kz*(az+(baseWave?cached.shiftZ:0))+w.phase;cached.phaseData[k*2]=Math.sin(p);cached.phaseData[k*2+1]=Math.cos(p);}coastCache[i/3]=cached;}
   const wave=waveField(x,z,t,waveState,cached);
   const shoreOff=z-islandCoastZ(Math.max(-65,Math.min(65,x)));
-  const beachLock=Math.abs(x)<65?Math.max(0,Math.min(1,(shoreOff-20.18)/4)):1;
+  const lockT=Math.max(0,Math.min(1,(shoreOff-20.18)/8));
+  const sideT=Math.max(0,Math.min(1,(65-Math.abs(x))/7));
+  const beachLock=1-(1-lockT*lockT*(3-2*lockT))*sideT*sideT*(3-2*sideT);
   const wx=x+wave.dx*beachLock,wz=z+wave.dz*beachLock;
   // Deep water has no coastal collision or local wake work outside the support.
   if(wave.shoreDistance>70&&Math.max(Math.abs(wx-cx),Math.abs(wz-cz))>20){
@@ -9946,7 +9948,11 @@ function animateWaves(t){
   if(beach){
    // Terrain intersection follows the actual wet/dry depth. Keep dry
    // vertices just beneath the sand so adjacent wet triangles can run up.
-   waterY=ground+bore.depth-.0015;
+   const swashT=Math.max(0,Math.min(1,(20.18-(wz-coast))/3));
+   const swashBlend=swashT*swashT*(3-2*swashT);
+   const wetSurface=ground+bore.depth-.0015;
+   waterY+=(wetSurface-waterY)*swashBlend;
+   if(bore.depth<.0015)waterY=Math.min(waterY,ground-.0015);
   }
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight;wave.slopeZ+=(bore.sz-wave.slopeZ)*bore.weight;
   // Hide water wherever the fixed island/beach surface is above the wave.
@@ -11266,7 +11272,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.41.0 volumetric fallback: '+volumeMarchFault);
+ status('28.41.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11701,4 +11707,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.41.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.41.1 -->

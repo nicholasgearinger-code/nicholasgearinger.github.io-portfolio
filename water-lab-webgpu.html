@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.5 Motion-aware reflection quality</title>
+<title>Rift Water Lab · WebGPU 28.19.6 Underwater environment reflection quality</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.5</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.6</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -289,6 +289,8 @@ let surfaceDetail=.90,surfaceGlitter=1.0,fineRipple=.45,reflectionMode='enhanced
 let waterNearMaterial=null,waterFarMaterial=null;
 let oceanTSL=null,oceanAngleBlend=null,oceanAngleDepth=null,oceanColumnSigma=null,oceanColumnEnabled=null,oceanGlintControls=null,oceanRoughnessControls=null;
 let underwaterMirror=null,mirrorCamera=null,mirrorMatrix=null,mirrorWeight=null,mirrorLast=-100,mirrorFailed=false;
+const refinedCeilingReflection=!new URLSearchParams(location.search).has('oldCeilingReflection');
+let ceilingMirrorPose=null,ceilingMirrorBoat=null,ceilingMirrorRotation=null,ceilingMirrorPixel=null;
 const localSceneReflection=!new URLSearchParams(location.search).has('noSceneReflection');
 const refinedSceneReflection=!new URLSearchParams(location.search).has('oldReflectionQuality');
 let reflectionPose=null,reflectionBoatPose=null,reflectionQuaternion=null,reflectionPixel=null;
@@ -684,6 +686,7 @@ function setupUnderwaterMirror(){
   underwaterMirror=new THREE.RenderTarget(320,180,{depthBuffer:true,generateMipmaps:false,minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
   mirrorCamera=new THREE.PerspectiveCamera();
   mirrorMatrix=oceanTSL.uniform(new THREE.Matrix4());mirrorWeight=oceanTSL.uniform(0);
+  ceilingMirrorPose=new THREE.Vector3();ceilingMirrorBoat=new THREE.Vector3();ceilingMirrorRotation=new THREE.Quaternion();ceilingMirrorPixel=oceanTSL.uniform(new THREE.Vector2(1/320,1/180));
  }catch(e){mirrorFailed=true;console.warn('Underwater mirror unavailable',e);}
 }
 function updateUnderwaterMirror(t){
@@ -692,9 +695,13 @@ function updateUnderwaterMirror(t){
  // to the existing analytic Fresnel radiance until a curved reflector exists.
  if(!capturedEnvironmentOptics&&!new URLSearchParams(location.search).has('planarUnderwaterMirror')){mirrorWeight.value=0;return;}
  if(mirrorFailed||!underwaterActive||underwaterBlend<.12||opticalMode==='legacy'||undersideMode!=='enhanced'||reflectionMode!=='enhanced'||!waterFloor){mirrorWeight.value=0;return;}
- if(t-mirrorLast<(simTier===2?.33:simTier===1?.22:.15))return;
+ const motion=ceilingMirrorPose.distanceTo(camera.position),turn=ceilingMirrorRotation.angleTo(camera.quaternion),boatMotion=boat?ceilingMirrorBoat.distanceTo(boat.position):0;
+ const interval=simTier===2?.33:simTier===1?.22:.15;
+ if(t-mirrorLast<interval*(refinedCeilingReflection&&(motion>.3||turn>.08||boatMotion>.25)?.7:1)){
+  if(refinedCeilingReflection)mirrorWeight.value=Math.max(0,1-Math.max(motion*.35,turn*2,boatMotion*.35));return;
+ }
  const target=underwaterMirror,previous=renderer.getRenderTarget();
- const hidden=[];const prevShadow=mainSun?.castShadow;
+ const hidden=[];const prevShadow=mainSun?.castShadow,shadowAuto=renderer.shadowMap?.autoUpdate,lightAuto=mainSun?.shadow?.autoUpdate;
  try{
   const plane=sampleFinalWaterSurface(camera.position.x,camera.position.z,t);
   camera.updateMatrixWorld();mirrorCamera.copy(camera,false);
@@ -703,18 +710,19 @@ function updateUnderwaterMirror(t){
   const up=new THREE.Vector3(0,1,0).applyQuaternion(camera.quaternion);up.y=-up.y;
   mirrorCamera.up.copy(up);mirrorCamera.lookAt(mirrorCamera.position.clone().add(direction));
   mirrorCamera.updateMatrixWorld(true);mirrorCamera.updateProjectionMatrix();
-  const w=simTier===2?224:simTier===1?288:384,h=Math.max(96,Math.round(w/camera.aspect));
+  const w=refinedCeilingReflection?(simTier===2?256:simTier===1?320:448):(simTier===2?224:simTier===1?288:384),h=Math.max(96,Math.round(w/camera.aspect));
   if(target.width!==w||target.height!==h)target.setSize(w,h);
   // Render the actual underwater scene only, preventing recursive water capture.
-  for(const obj of scene.children){if(obj!==waterFloor&&!obj.isLight&&!obj.isCamera&&obj.visible){hidden.push(obj);obj.visible=false;}}
-  if(mainSun)mainSun.castShadow=false;
-  renderer.setRenderTarget(target);
+  for(const obj of scene.children){if(obj!==waterFloor&&!(refinedCeilingReflection&&(obj===boat||obj.name==='Island submerged rock skirt'||obj.name==='Solid island base'))&&!obj.isLight&&!obj.isCamera&&obj.visible){hidden.push(obj);obj.visible=false;}}
+  if(refinedCeilingReflection){if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;}else if(mainSun)mainSun.castShadow=false;
+  renderer.setRenderTarget(target);renderer.clear();
   const pending=renderer.render(scene,mirrorCamera);
   if(pending?.catch)pending.catch(e=>{mirrorFailed=true;mirrorWeight.value=0;console.warn('Mirror render rejected',e);});
   mirrorMatrix.value.multiplyMatrices(mirrorCamera.projectionMatrix,mirrorCamera.matrixWorldInverse);
   mirrorWeight.value=1;mirrorLast=t;
+  ceilingMirrorPose.copy(camera.position);ceilingMirrorRotation.copy(camera.quaternion);if(boat)ceilingMirrorBoat.copy(boat.position);ceilingMirrorPixel.value.set(1/w,1/h);
  }catch(e){mirrorFailed=true;mirrorWeight.value=0;console.warn('Mirror capture fallback',e);}
- finally{renderer.setRenderTarget(previous);for(const obj of hidden)obj.visible=true;if(mainSun)mainSun.castShadow=prevShadow;}
+ finally{renderer.setRenderTarget(previous);for(const obj of hidden)obj.visible=true;if(mainSun)mainSun.castShadow=prevShadow;if(renderer.shadowMap&&shadowAuto!==undefined)renderer.shadowMap.autoUpdate=shadowAuto;if(mainSun?.shadow&&lightAuto!==undefined)mainSun.shadow.autoUpdate=lightAuto;}
 }
 function createOceanMaterial(options){
  if(!oceanTSL||!THREE.MeshPhysicalNodeMaterial)return new THREE.MeshPhysicalMaterial(options);
@@ -1079,10 +1087,17 @@ function createOceanMaterial(options){
       if(capturedEnvironmentOptics&&underwaterMirror&&mirrorMatrix&&mirrorWeight){
        const clip=mirrorMatrix.mul(vec4(positionWorld,1));
        const projected=clip.xy.div(clip.w.max(.001));
-       const uv=vec2(projected.x.mul(.5).add(.5),float(.5).sub(projected.y.mul(.5))).add(localNormal.xz.mul(.018));
+       const bend=refinedCeilingReflection?geometryCurvature().abs().mul(2).clamp(0,1):float(0);
+       const uv=vec2(projected.x.mul(.5).add(.5),float(.5).sub(projected.y.mul(.5))).add(localNormal.xz.mul(bend.mul(.014).add(.018)));
        const edge=uv.min(float(1).sub(uv));
-       const mask=oceanTSL.smoothstep(.02,.12,edge.x.min(edge.y)).mul(oceanTSL.smoothstep(.01,.2,clip.w)).mul(mirrorWeight).mul(towardFloor).mul(.55);
-       const captured=oceanTSL.texture(underwaterMirror.texture,uv.clamp(.002,.998)).rgb;
+       const mask=oceanTSL.smoothstep(.02,.12,edge.x.min(edge.y)).mul(oceanTSL.smoothstep(.01,.2,clip.w)).mul(mirrorWeight).mul(refinedCeilingReflection?oceanTSL.smoothstep(.02,.25,towardFloor).mul(.85):towardFloor.mul(.55));
+       let captured=oceanTSL.texture(underwaterMirror.texture,uv.clamp(.002,.998)).rgb;
+       if(refinedCeilingReflection&&ceilingMirrorPixel){
+        const spread=ceilingMirrorPixel.mul(bend.mul(1.5).add(oceanTSL.smoothstep(8,40,viewDistance)).add(.4));
+        const delta=vec2(spread.x,spread.y);
+        const filtered=oceanTSL.texture(underwaterMirror.texture,uv.add(delta).clamp(.002,.998)).rgb.add(oceanTSL.texture(underwaterMirror.texture,uv.sub(delta).clamp(.002,.998)).rgb).mul(.5);
+        const blur=bend.mul(.35).add(oceanTSL.smoothstep(8,40,viewDistance).mul(.25));captured=captured.mul(float(1).sub(blur)).add(filtered.mul(blur));
+       }
        reflectedEnvironment=reflectedEnvironment.mul(float(1).sub(mask)).add(captured.mul(mask));
       }
       // Broad sky luminance and soft circumsolar scattering are sampled
@@ -10685,4 +10700,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.5 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.6 -->

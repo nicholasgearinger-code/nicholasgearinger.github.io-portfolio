@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.6 GPU directional radiance caching</title>
+<title>Rift Water Lab · WebGPU 28.20.7 GPU multi-bounce radiance propagation</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.6</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.7</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2438,6 +2438,7 @@ function buildUnderwaterScene(){
 }
 // Refine the same bounded light volume, concentrating vertical samples
 // near the surface. Low-resolution comparison remains available by URL.
+const radianceBounces=!new URLSearchParams(location.search).has('noRadianceBounces');
 const directionalRadianceCache=!new URLSearchParams(location.search).has('noDirectionalCache');
 const photonRadiance3D=!new URLSearchParams(location.search).has('oldRadianceField');
 const LIGHT_FINE=!new URLSearchParams(location.search).has('coarseLightField');
@@ -3103,6 +3104,56 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
 }
 `;
 }
+
+function radiancePropagationCode(){
+ return `
+const N:u32=${LIGHT_N}u;
+const L:u32=${LIGHT_LAYERS}u;
+const V:u32=N*N*L;
+@group(0) @binding(0) var<storage,read> seed:array<u32>;
+@group(0) @binding(1) var<storage,read> previous:array<u32>;
+@group(0) @binding(2) var<storage,read_write> next:array<u32>;
+@group(0) @binding(3) var<storage,read> p:array<f32>;
+fn unpack(v:u32)->vec4f{return vec4f(f32(v&255u),f32((v>>8u)&255u),f32((v>>16u)&255u),f32(v>>24u))/255.0;}
+fn pack(v:vec4f)->u32{let q=vec4u(round(clamp(v,vec4f(0.0),vec4f(1.0))*255.0));return q.x|(q.y<<8u)|(q.z<<16u)|(q.w<<24u);}
+@compute @workgroup_size(8,8,1)
+fn propagate(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=N||id.y>=N||id.z>=L){return;}
+ let k=id.z*N*N+id.y*N+id.x;
+ let base=unpack(seed[V+k]);
+ // Restrict propagation to occupied photon cells to prevent leakage into land.
+ let support=unpack(seed[k]).w;
+ if(support<0.012){next[k]=seed[V+k];return;}
+ let depths=array<f32,${LIGHT_LAYERS}>(${LIGHT_DEPTHS.map(v=>Number.isInteger(v)?v.toFixed(1):String(v)).join(',')});
+ let cell=max(0.1,p[3]/f32(N));
+ let sigma=max(0.025,p[6]);
+ let dirs=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,-1),vec2i(0,1));
+ var gathered=vec4f(0.0);
+ for(var j=0u;j<4u;j++){
+  let xy=vec2i(id.xy)+dirs[j];
+  if(any(xy<vec2i(0))||any(xy>=vec2i(i32(N)))){continue;}
+  let n=id.z*N*N+u32(xy.y)*N+u32(xy.x);
+  let valid=smoothstep(0.012,0.07,unpack(seed[n]).w);
+  let v=unpack(previous[n]);
+  let mean=dot(v,vec4f(0.25));
+  gathered[j]=mix(mean,v[j],0.35)*valid*exp(-sigma*cell);
+ }
+ var vertical=0.0;
+ if(id.z>0u){
+  let n=k-N*N;let dz=depths[id.z]-depths[id.z-1u];
+  vertical+=dot(unpack(previous[n]),vec4f(0.25))*smoothstep(0.012,0.07,unpack(seed[n]).w)*exp(-sigma*dz)*0.5;
+ }
+ if(id.z+1u<L){
+  let n=k+N*N;let dz=depths[id.z+1u]-depths[id.z];
+  vertical+=dot(unpack(previous[n]),vec4f(0.25))*smoothstep(0.012,0.07,unpack(seed[n]).w)*exp(-sigma*dz)*0.5;
+ }
+ // Source plus bounded redistributed light; fixed-point gain below one.
+ let retain=clamp(0.18+sigma*0.35,0.18,0.32);
+ let bounced=(gathered*0.75+vec4f(vertical*0.25))*retain;
+ next[k]=pack(base+bounced*(vec4f(1.0)-base));
+}
+`;
+}
 async function initLightGPU(f){
  if(!lightAtlas||lightGPU||lightStarting||lightFault)return;
  lightStarting=true;
@@ -3114,10 +3165,23 @@ async function initLightGPU(f){
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
   const energy=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-  const result=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+  const result=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST});
   const stage=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
   const params=d.createBuffer({size:84*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   const group=d.createBindGroup({layout,entries:[params,f.fft,energy,result,f.geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
+  let propagation=null;
+  if(directionalRadianceCache&&radianceBounces){
+   try{
+    const pm=d.createShaderModule({code:radiancePropagationCode()});
+    const pi=await pm.getCompilationInfo();
+    if(pi.messages.some(v=>v.type==='error'))throw Error(pi.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
+    const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:pm,entryPoint:'propagate'}});
+    const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST;
+    const a=d.createBuffer({size:LIGHT_BYTES,usage}),b=d.createBuffer({size:LIGHT_BYTES,usage});
+    const bind=(prev,next)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[result,prev,next,params].map((buffer,binding)=>({binding,resource:{buffer}}))});
+    propagation={pipeline,a,b,ab:bind(a,b),ba:bind(b,a)};
+   }catch(e){console.warn('Radiance propagation unavailable; using directional cache',e);}
+  }
   let native=null;
   if(LIGHT_DIRECT&&rendererGPUDevice()===d){
    try{
@@ -3136,7 +3200,7 @@ async function initLightGPU(f){
   }
   // Coarse 96-wide mode requires padded rows for WebGPU buffer-to-texture copies.
   const padded=native&&LIGHT_COPY_ROW!==LIGHT_ROW_BYTES?d.createBuffer({size:LIGHT_COPY_BYTES,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC}):null;
-  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,directionalNative,padded,directFrames:0};
+  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,directionalNative,padded,propagation,directFrames:0};
  }catch(e){lightFault=String(e?.message||e);console.warn('3D light field fallback',e);}
  finally{lightStarting=false;}
 }
@@ -3158,6 +3222,17 @@ function dispatchLightGPU(f,t,cx,cz,width){
   const enc=d.createCommandEncoder();enc.clearBuffer(g.energy);
   let pass=enc.beginComputePass();pass.setPipeline(g.trace);pass.setBindGroup(0,g.group);pass.dispatchWorkgroups(Math.ceil(p[0]/8),Math.ceil(p[0]/8));pass.end();
   pass=enc.beginComputePass();pass.setPipeline(g.shade);pass.setBindGroup(0,g.group);pass.dispatchWorkgroups(Math.ceil(LIGHT_N/8),Math.ceil(LIGHT_N/8),LIGHT_LAYERS);pass.end();
+  // Each dispatch starts from the current photon seed, not previous-frame history.
+  const bounces=underwaterActive&&g.propagation?(screenScatteringQuality==='high'?3:screenScatteringQuality==='low'?0:2):0;
+  if(bounces){
+   const q=g.propagation;
+   enc.copyBufferToBuffer(g.result,LIGHT_BYTES,q.a,0,LIGHT_BYTES);
+   for(let j=0;j<bounces;j++){
+    pass=enc.beginComputePass();pass.setPipeline(q.pipeline);pass.setBindGroup(0,j%2?q.ba:q.ab);
+    pass.dispatchWorkgroups(Math.ceil(LIGHT_N/8),Math.ceil(LIGHT_N/8),LIGHT_LAYERS);pass.end();
+   }
+   enc.copyBufferToBuffer(bounces%2?q.b:q.a,0,g.result,LIGHT_BYTES,LIGHT_BYTES);
+  }
   // Same device, same queue: publish the atlas directly to the sampled texture.
   // No mapping, CPU copy, or texture re-upload on the resident path.
   if(g.native){
@@ -10494,7 +10569,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.6 volumetric fallback: '+volumeMarchFault);
+ status('28.20.7 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10926,4 +11001,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.6 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.7 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.27.1 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.28.0 Density-resolved volumetric whitewater</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.27.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.28.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,6 +368,7 @@ const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics'
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
+const crestInstability=!new URLSearchParams(location.search).has('oldCrestInstability');
 const offshoreDetail=!new URLSearchParams(location.search).has('oldOffshoreDetail');
 const naturalBreakers=!new URLSearchParams(location.search).has('oldBreakerDynamics');
 const naturalWaveWhitewater=!new URLSearchParams(location.search).has('oldWaveWhitewater');
@@ -5096,7 +5097,7 @@ const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
 // swell remains an automatic fallback when compute is not available.
 let meshPhaseFrame=null;
 function waveField(x,z,t,out=waveState,cachedCoast=null){
- let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0;
+ let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0,orbitalX=0,orbitalZ=0,curvature=0,phaseSpeedSum=0,crestWeight=0;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const coastal=cachedCoast??coastalWavePhase(x,z,coastalPhaseScratch);
@@ -5134,6 +5135,7 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
        Math.min(.20,Math.abs(a)*.12)*Math.max(0,cosPhase);
    dx+=wave.dirX*lip;dz+=wave.dirZ*lip;
   }
+  if(crestInstability){const positive=Math.max(0,sinPhase)*a;const k=Math.hypot(kx,kz);const u=a*wave.omega*sinPhase;orbitalX+=wave.dirX*u;orbitalZ+=wave.dirZ*u;curvature+=a*k*k*(sinPhase+4*h*(cosPhase*cosPhase-sinPhase*sinPhase));phaseSpeedSum+=positive*wave.omega/Math.max(.001,k);crestWeight+=positive;}
   crest+=Math.max(0,sharp)*a;
   steepness+=Math.abs(a*wave.kz*derivative)+Math.abs(a*wave.kx*derivative);
  }
@@ -5145,6 +5147,7 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
   elevation+=a*sn;
   const d=a*cs;
   slopeX+=d*w.kx;slopeZ+=d*w.kz;
+  if(crestInstability){const k=Math.hypot(w.kx,w.kz),positive=Math.max(0,sn)*a;const u=a*w.omega*sn/Math.max(.001,k);orbitalX+=w.kx*u;orbitalZ+=w.kz*u;curvature+=a*k*k*sn;phaseSpeedSum+=positive*w.omega/Math.max(.001,k);crestWeight+=positive;}
  }
  if(hasFFT){
   const scale=fftEnergy*waveHeight*fftMix*shoreAttenuation;
@@ -5204,6 +5207,12 @@ function waveField(x,z,t,out=waveState,cachedCoast=null){
  }
  out.height=elevation;out.dx=dx;out.dz=dz;out.slopeX=slopeX;out.slopeZ=slopeZ;out.shoreDistance=coastal.distance;
  out.crest=crest;out.steepness=steepness;out.compression=Math.max(0,Math.min(1,1-(jxx*jzz-jxz*jxz)));
+ // Bounded kinematic breaking proxy, not a resolved nonlinear spectral solver.
+ const c=phaseSpeedSum/Math.max(.001,crestWeight);const ratio=Math.hypot(orbitalX,orbitalZ)/Math.max(.5,c);
+ const peak=Math.max(0,Math.min(1,(elevation-.12)/.65));
+ const convex=Math.max(0,Math.min(1,curvature*.8));
+ out.breakRatio=ratio;out.breakRisk=crestInstability?peak*convex*Math.max(0,Math.min(1,(ratio-.12)*1.8+out.compression*1.7)):0;
+ out.breakX=orbitalX;out.breakZ=orbitalZ;
  return out;
 }
 function fftMessage(message){$('fftStatus').textContent='FFT: '+message;}
@@ -7063,7 +7072,7 @@ function advanceFoamDensity(dt,t){
   const crestSource=plungePool.length?crestFoamSource(x,z):0;
   const obstacleSource=activeObjectFoam.length?objectFoamSource(x,z):0;
   const breaker=naturalWaveWhitewater?Math.max(0,Math.min(1,(Math.max(steep*.72,compression)-.24)/.76))*crest:crest;
-  const waveAir=(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*whitecapIntensity*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80;
+  const waveAir=(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*whitecapIntensity*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*whitecapIntensity*breakingIntensity:0);
   const dx=x-boat.position.x,dz=z-boat.position.z,along=dx*fx+dz*fz,side=dx*fz-dz*fx;
   const stern=Math.exp(-((along+2.25)*(along+2.25)*.30+side*side*.85));
   const hull=Math.exp(-along*along*.30-Math.pow(Math.abs(side)-.70,2)*4.2);
@@ -8015,13 +8024,14 @@ function updatePlunges(dt,t){
    const w=waveField(x,z,t,{}),slope=Math.hypot(w.slopeX,w.slopeZ);
    const localDepth=seabedDepth(x,z);if(localDepth<.22)continue;
    const shoal=Math.max(0,Math.min(1,(Math.max(0,w.height)*2/Math.max(.3,localDepth)-.42)/.36));
-   const score=(w.compression*.85+slope*(offshoreDetail?.42:.28)+shoal*.22)*Math.max(0,Math.min(1,(w.height+.35)/1.1))*breakingIntensity;
-   if(score>bestScore&&w.height>.12){bestScore=score;best={x,z,score,crest:w.height,depth:localDepth};}
+   const score=((w.compression*.85+slope*(offshoreDetail?.42:.28)+shoal*.22)*Math.max(0,Math.min(1,(w.height+.35)/1.1))+(crestInstability?w.breakRisk*.65:0))*breakingIntensity;
+   if(score>bestScore&&w.height>.12){bestScore=score;best={x,z,score,crest:w.height,depth:localDepth,ux:w.breakX,uz:w.breakZ,risk:w.breakRisk};}
   }
   if(best){
    let d=waveComponents[0],strength=-Infinity;
    for(const w of waveComponents){const v=w.amplitude*Math.sin(w.kx*best.x+w.kz*best.z-w.omega*t+w.phase);if(v>strength){strength=v;d=w;}}
-   plungePool.push({active:true,x:best.x,z:best.z,fx:d.dirX,fz:d.dirZ,age:0,life:2.6,height:Math.max(.18,Math.min(1.15,best.crest*.65+best.score*.35,best.depth*.55)),width:Math.min(9,Math.max(3.5,4+best.score*5)),shapePhase:plungeSeed*2.399963,speed:Math.min(4.2,d.omega/Math.hypot(d.kx,d.kz)),hit:false});
+   const norm=Math.hypot(best.ux,best.uz),direction=crestInstability&&norm>.15; 
+   plungePool.push({active:true,x:best.x,z:best.z,fx:direction?best.ux/norm:d.dirX,fz:direction?best.uz/norm:d.dirZ,age:0,life:2.6,height:Math.max(.18,Math.min(1.15,best.crest*.65+best.score*.35,best.depth*.55)),width:Math.min(9,Math.max(3.5,4+best.score*5)),shapePhase:plungeSeed*2.399963,speed:Math.min(4.2,d.omega/Math.hypot(d.kx,d.kz)),hit:false});
   }
  }
  for(let i=plungePool.length-1;i>=0;i--){
@@ -9149,7 +9159,7 @@ function advanceBreakingFoam(dt,t){
   const sharp=Math.max(0,Math.min(1,(Math.max(slope,field.steepness*.72)-.11)/.30));
   const elevated=Math.max(0,Math.min(1,(field.height+(offshoreDetail?.08:.35))/.95));
   const irregular=.5+.5*Math.sin(x*.87+z*.51+t*.43+seed*.37);
-  const propensity=sharp*elevated*(.55+.45*irregular)*whitecapIntensity*
+  const propensity=(crestInstability?Math.max(sharp*elevated*.65,field.breakRisk*1.6):sharp*elevated)*(.55+.45*irregular)*whitecapIntensity*
     breakingIntensity;
   if(propensity<(offshoreDetail?.075:.095))continue;
   const life=1.8+1.7*irregular;
@@ -10843,7 +10853,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.27.1 volumetric fallback: '+volumeMarchFault);
+ status('28.28.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11278,4 +11288,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.27.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.28.0 -->

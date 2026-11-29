@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.1 GPU-resident optical geometry preview</title>
+<title>Rift Water Lab · WebGPU 28.19.2 Shared geometry surface and ceiling optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -304,6 +304,30 @@ const waveIlluminationEnabled=!new URLSearchParams(location.search).has('oldWave
 const reciprocalWaveLight=!new URLSearchParams(location.search).has('oldCeilingLighting');
 const geometryTransportEnabled=new URLSearchParams(location.search).has('geometryTransport');
 const gpuOpticalGeometry=geometryTransportEnabled&&!new URLSearchParams(location.search).has('cpuOpticalGeometry');
+const geometryShaderEnabled=geometryTransportEnabled&&!new URLSearchParams(location.search).has('oldGeometryShaders');
+let opticalGeometryTexture=null,opticalGeometryControls=null;
+function geometryOpticalNormal(base){
+ if(!geometryShaderEnabled||!oceanTSL)return base.normalize();
+ const {uniform,vec2,vec3,float,texture,positionWorld,smoothstep}=oceanTSL;
+ if(!opticalGeometryTexture){
+  opticalGeometryTexture=new THREE.DataTexture(new Float32Array(32*24*4),32,24,THREE.RGBAFormat,THREE.FloatType);
+  opticalGeometryTexture.minFilter=opticalGeometryTexture.magFilter=THREE.NearestFilter;
+  opticalGeometryTexture.generateMipmaps=false;opticalGeometryTexture.needsUpdate=true;
+  opticalGeometryControls=uniform(new THREE.Vector4(0,0,64,0));
+ }
+ const c=opticalGeometryControls;
+ const q=positionWorld.xz.sub(c.xy).div(c.z.mul(1.25)).add(.5);
+ const edge=q.min(float(1).sub(q));
+ const weight=smoothstep(.03,.18,edge.x.min(edge.y)).mul(c.w).mul(.22);
+ // Manual bilinear sampling avoids float32 filtering requirements on mobile.
+ const g=q.clamp(0,1).mul(23),ij=g.floor().min(22),fr=g.sub(ij);
+ const fetch=(x,y)=>texture(opticalGeometryTexture,vec2(ij.x.add(x+.5).div(32),ij.y.add(y+.5).div(24))).rgb;
+ const a=fetch(0,0),b=fetch(1,0),d=fetch(0,1),e=fetch(1,1);
+ const sample=a.mul(float(1).sub(fr.x)).add(b.mul(fr.x)).mul(float(1).sub(fr.y)).add(d.mul(float(1).sub(fr.x)).add(e.mul(fr.x)).mul(fr.y));
+ const field=vec3(sample.y.negate(),1,sample.z.negate()).normalize();
+ const oriented=base.dot(field).lessThan(0).select(field.negate(),field);
+ return base.normalize().mul(float(1).sub(weight)).add(oriented.mul(weight)).normalize();
+}
 let colorProbeTarget=null,colorProbeQuad=null,colorProbeFault='',colorProbeFrames=0;
 let colorProbeLast=-100,colorProbeReady=false,depthProbeQuad=null,depthProbeClip=null,depthProbeFault='',pathProbeTarget=null,pathProbeQuad=null,pathProbeMaterial=null,pathProbeFault='',spectralProbeMaterial=null,refractionProbeMaterial=null,spectralProbeMix=null;
 function updateColorProbe(t){
@@ -398,7 +422,7 @@ function updateColorProbe(t){
       if(liveMicroEnabled&&oceanTSL.cameraViewMatrix&&oceanTSL.normalWorld){
        const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
        liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
-       const base=normalWorld.normalize(),view=cameraPosition.sub(positionWorld).normalize();
+       const base=geometryOpticalNormal(normalWorld),view=cameraPosition.sub(positionWorld).normalize();
        const footprint=positionView.length().mul(.0025).div(base.dot(view).abs().add(.28));
        let sx=float(0),sz=float(0);
        for(const w of opticalMicroRipples){
@@ -679,7 +703,7 @@ function createOceanMaterial(options){
   oceanGlintControls=uniform(new THREE.Vector4(0,surfaceGlitter,fineRipple,subsurfaceLight));
   const time=oceanGlintControls.x;
   // Use the same phase and dispersion as the refractive photon solver.
-  const n=normalWorld.normalize();
+  const n=geometryOpticalNormal(normalWorld);
   const viewDistance=cameraPosition.sub(positionWorld).length();
   // Fade each optical band before it becomes subpixel at grazing angles.
   const footprint=viewDistance.div(float(.24).add(n.dot(v).abs())).mul(.0035);
@@ -2629,6 +2653,18 @@ fn buildGeometry(@builtin(global_invocation_id) id:vec3u){
  if(p[7]>0.0){height+=spectral(world)*p[7]*shore;}
  opticalGeometry[id.y*24u+id.x]=height;
 }
+// Pack height and finite-difference slopes into a padded rgba32float image.
+@compute @workgroup_size(8,8)
+fn packGeometry(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=24u||id.y>=24u){return;}
+ let x=id.x;let y=id.y;let k=y*24u+x;
+ let xm=max(1u,x)-1u;let xp=min(23u,x+1u);let ym=max(1u,y)-1u;let yp=min(23u,y+1u);
+ let step=p[3]*1.25/23.0;
+ let sx=(opticalGeometry[y*24u+xp]-opticalGeometry[y*24u+xm])/(f32(xp-xm)*step);
+ let sz=(opticalGeometry[yp*24u+x]-opticalGeometry[ym*24u+x])/(f32(yp-ym)*step);
+ let i=(y*32u+x)*4u;
+ result[i]=bitcast<u32>(opticalGeometry[k]);result[i+1u]=bitcast<u32>(sx);result[i+2u]=bitcast<u32>(sz);result[i+3u]=bitcast<u32>(1.0);
+}
 fn rayHash(v:u32)->f32{var h=v;h=(h^(h>>16u))*0x7feb352du;h=(h^(h>>15u))*0x846ca68bu;h=h^(h>>16u);return f32(h&0x00ffffffu)/16777216.0;}
 @compute @workgroup_size(8,8)
 fn trace(@builtin(global_invocation_id) id:vec3u){
@@ -2962,6 +2998,7 @@ async function initCausticGPU(){
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
   const geometryPipeline=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'buildGeometry'}});
+  const packPipeline=geometryShaderEnabled?await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'packGeometry'}}):null;
   const alloc=(size,usage)=>d.createBuffer({size,usage});
   const input=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
   const params=alloc(84*4,input),fft=alloc(4096*4,input),energy=alloc(CAUSTIC_BYTES,input);
@@ -2969,8 +3006,9 @@ async function initCausticGPU(){
   const stage=alloc(CAUSTIC_BYTES,GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST);
   const geometryBuffer=alloc(OPTICAL_GRID*OPTICAL_GRID*4,input);
   const group=d.createBindGroup({layout,entries:[params,fft,energy,result,geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
-  causticGPU={d,trace,shade,geometryPipeline,params,fft,energy,result,stage,group,geometryBuffer,geometry:new Float32Array(OPTICAL_GRID*OPTICAL_GRID),p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
-  d.lost.then(()=>{causticGPUFault='device lost';causticGPU=null;});
+  causticGPU={d,trace,shade,geometryPipeline,packPipeline,params,fft,energy,result,stage,group,geometryBuffer,geometry:new Float32Array(OPTICAL_GRID*OPTICAL_GRID),p:new Float32Array(84),historyX:NaN,historyZ:NaN,historySource:0,field:new Float32Array(4096),fftFrame:-1,fftOwner:null,pending:false};
+  if(geometryShaderEnabled&&opticalGeometryTexture){try{await renderer.initTexture(opticalGeometryTexture);}catch(e){console.warn('Optical texture fallback',e);}}
+  d.lost.then(()=>{if(opticalGeometryControls)opticalGeometryControls.value.w=0;causticGPUFault='device lost';causticGPU=null;});
  }catch(e){causticGPUFault=String(e?.message||e);console.warn('GPU caustics fallback',e);}
  finally{causticGPUStarting=false;}
 }
@@ -3002,6 +3040,15 @@ function dispatchCausticGPU(t){
   d.queue.writeBuffer(f.params,0,a);d.pushErrorScope('validation');scoped=true;
   const enc=d.createCommandEncoder();enc.clearBuffer(f.energy);
   if(gpuOpticalGeometry&&a[81]>0.5){const pass=enc.beginComputePass();pass.setPipeline(f.geometryPipeline);pass.setBindGroup(0,f.group);pass.dispatchWorkgroups(3,3);pass.end();}
+  let publishedGeometry=false;
+  if(f.packPipeline&&a[81]>0.5&&opticalGeometryTexture){
+   const native=renderer.backend.get(opticalGeometryTexture)?.texture;
+   if(native&&native.format==='rgba32float'&&(native.usage&GPUTextureUsage.COPY_DST)&&native.width===32&&native.height===24&&CAUSTIC_BYTES>=32*24*16){
+    const pass=enc.beginComputePass();pass.setPipeline(f.packPipeline);pass.setBindGroup(0,f.group);pass.dispatchWorkgroups(3,3);pass.end();
+    enc.copyBufferToTexture({buffer:f.result,bytesPerRow:512,rowsPerImage:24},{texture:native},{width:32,height:24,depthOrArrayLayers:1});publishedGeometry=true;
+   }
+  }
+  if(opticalGeometryControls)opticalGeometryControls.value.set(cx,cz,width,publishedGeometry?1:0);
   for(const [pipeline,n] of [[f.trace,Math.ceil(source/8)],[f.shade,Math.ceil(CAUSTIC_SIZE/8)]]){
    const pass=enc.beginComputePass();pass.setPipeline(pipeline);pass.setBindGroup(0,f.group);pass.dispatchWorkgroups(n,n);pass.end();
   }
@@ -3038,7 +3085,7 @@ function dispatchCausticGPU(t){
      causticMap.needsUpdate=true;causticGPUFrames++;causticValidated=true;
     }
    }finally{f.stage.unmap();}
-  }).catch(e=>{causticGPUFault=String(e?.message||e);causticGPU=null;lastCausticUpdate=-100;console.warn('GPU caustics fallback',e);}).finally(()=>{f.pending=false;});
+  }).catch(e=>{if(opticalGeometryControls)opticalGeometryControls.value.w=0;causticGPUFault=String(e?.message||e);causticGPU=null;lastCausticUpdate=-100;console.warn('GPU caustics fallback',e);}).finally(()=>{f.pending=false;});
   return true;
  }catch(e){if(scoped)f.d.popErrorScope().catch(()=>{});causticGPUFault=String(e?.message||e);causticGPU=null;return false;}
 }
@@ -10546,4 +10593,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.19.2 -->

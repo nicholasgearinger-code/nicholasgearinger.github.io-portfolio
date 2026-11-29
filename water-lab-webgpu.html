@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.19.7 Curved reflection ray sampling</title>
+<title>Rift Water Lab · WebGPU 28.20.0 Adaptive spectral volume transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.19.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10181,6 +10181,8 @@ function setScreenShadowState(enabled){
 // A bounded camera-ray integral through the depth-resolved photon atlas.
 // No additional scene render: the existing beauty pass supplies geometry depth.
 const volumeMarchEnabled=!new URLSearchParams(location.search).has('noVolumeMarch');
+const adaptiveSpectralVolume=!new URLSearchParams(location.search).has('oldVolumeTransport');
+let volumeSpectralSigma=null,volumeWaterline=null;
 let volumeMarchControls=null,volumeMarchCamera=null,volumeMarchProjection=null,volumeMarchSteps=null,volumeMarchLightDirection=null;
 let volumeMarchActive=false,volumeMarchFault='',volumeMarchBase=null;
 function buildVolumeMarch(composed,sceneDepth){
@@ -10191,6 +10193,8 @@ function buildVolumeMarch(composed,sceneDepth){
  volumeMarchCamera=uniform(new THREE.Matrix4());
  volumeMarchProjection=uniform(new THREE.Matrix4());
  volumeMarchSteps=uniform(16,'int');
+ volumeSpectralSigma=uniform(new THREE.Vector3(.12,.06,.035));
+ volumeWaterline=uniform(0);
  if(bubbleVolumeEnabled){
   bubbleVolumeAtlas=new THREE.DataTexture(new Uint8Array(FOAM_PLANE*FOAM_LAYERS*4),FOAM_GRID,FOAM_GRID*FOAM_LAYERS,THREE.RGBAFormat);
   bubbleVolumeAtlas.minFilter=bubbleVolumeAtlas.magFilter=THREE.LinearFilter;
@@ -10214,16 +10218,18 @@ function buildVolumeMarch(composed,sceneDepth){
   // Clip the integration interval to the atlas depth domain, not merely scene depth.
   const length=endView.length().min(24);
   const safeY=ray.y.abs().max(.0001).mul(ray.y.greaterThanEqual(0).select(1,-1));
-  const top=float(-.15).sub(origin.y).div(safeY);
+  const ceiling=adaptiveSpectralVolume?volumeWaterline.sub(.04):float(-.15);
+  const top=ceiling.sub(origin.y).div(safeY);
   const bottom=float(-LIGHT_DEPTHS[LIGHT_LAYERS-1]-1).sub(origin.y).div(safeY);
   const near=top.min(bottom).max(0).min(length);
   const far=top.max(bottom).min(length).max(near);
   const horizontal=ray.y.abs().lessThan(.0001);
-  const inside=origin.y.lessThanEqual(-.15).and(origin.y.greaterThanEqual(-LIGHT_DEPTHS[LIGHT_LAYERS-1]-1));
+  const inside=origin.y.lessThanEqual(ceiling).and(origin.y.greaterThanEqual(-LIGHT_DEPTHS[LIGHT_LAYERS-1]-1));
   const begin=horizontal.select(float(0),near);
   const finish=horizontal.select(inside.select(length,float(0)),far);
   const span=finish.sub(begin).max(0);
-  const count=span.div(.55).ceil().clamp(4,float(volumeMarchSteps));
+  const spacing=adaptiveSpectralVolume?float(.38).add(span.div(24).clamp(0,1).mul(.60)):float(.55);
+  const count=span.div(spacing).ceil().clamp(4,float(volumeMarchSteps));
   const step=span.div(count);
   // Static subpixel dither avoids regular marching bands without frame flicker.
   // Midpoint quadrature avoids screen-pixel grain in smooth lighting.
@@ -10259,12 +10265,15 @@ function buildVolumeMarch(composed,sceneDepth){
    const wet=smoothstep(.05,.45,depth).mul(smoothstep(0,.5,bottom.sub(depth)));
    // Spectral absorption accumulates with water depth and camera-to-sample path length.
    const opticalPath=depth.div(controls.z).mul(controls.w).add(distance.mul(.12));
-   const spectral=vec3(.065,.022,.008).mul(opticalPath.negate()).exp();
+   const spectral=adaptiveSpectralVolume?volumeSpectralSigma.mul(depth.div(volumeMarchLightDirection.y.max(.25))).negate().exp():vec3(.065,.022,.008).mul(opticalPath.negate()).exp();
    // Integrate the extinction over the whole step, not just its midpoint.
    const integral=float(1).sub(step.mul(controls.y).negate().exp()).div(controls.y.max(.0001));
    const startTransmission=distance.sub(step.mul(jitter)).max(0).mul(controls.y).negate().exp();
    const visibility=solidLightVisibility(point);
-   const transport=field.mask.mul(wet).mul(startTransmission).mul(integral).mul(controls.x);
+   const sigma=volumeSpectralSigma.max(vec3(.001));
+   const spectralIntegral=vec3(1).sub(sigma.mul(step).negate().exp()).div(sigma);
+   const spectralEye=sigma.mul(distance.sub(step.mul(jitter)).sub(begin).max(0)).negate().exp();
+   const transport=adaptiveSpectralVolume?spectralEye.mul(spectralIntegral).mul(field.mask).mul(wet).mul(controls.x):vec3(field.mask.mul(wet).mul(startTransmission).mul(integral).mul(controls.x));
    // Broad irradiance dominates the water column; fine photon contrast belongs on receivers.
    const broadEnergy=field.diffuse.mul(.78).add(field.energy.mul(.22)).clamp(0,1);
    const energy=broadEnergy.mul(phase).mul(transport).mul(visibility);
@@ -10288,7 +10297,9 @@ function updateVolumeMarch(){
  const clarity=Math.max(.4,waterClarity);
  const strength=underwaterActive&&causticMode==='wave'&&lightFrames>0&&!lightFault?Math.min(.24,(photoOptics?.065:.085)*volumetricStrength*underwaterBlend):0;
  volumeMarchControls.value.set(strength,(.045+.035*Math.max(0,depthAbsorption)+.025*underwaterScatter)/clarity,clarity,Math.max(0,depthAbsorption));
- volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?12:16;
+ volumeMarchSteps.value=screenScatteringQuality==='high'?24:screenScatteringQuality==='low'?12:18;
+ if(volumeSpectralSigma)volumeSpectralSigma.value.set(...sharedTransportSigma());
+ if(volumeWaterline)volumeWaterline.value=adaptiveSpectralVolume?sampleFinalWaterSurface(camera.position.x,camera.position.z,clockTime):0;
  // Sample the local surface gradient once, then steer underwater light with Snell-like bending.
  if(volumeMarchLightDirection){
   const surface=waveField(camera.position.x,camera.position.z,clockTime,{});
@@ -10304,7 +10315,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.7.0 volumetric fallback: '+volumeMarchFault);
+ status('28.20.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10736,4 +10747,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.19.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.0 -->

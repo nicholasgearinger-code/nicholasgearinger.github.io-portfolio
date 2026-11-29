@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.37.0 World-space swash foam and incident wave energy</title>
+<title>Rift Water Lab · WebGPU 28.37.1 Optimized swash and reflection isolation</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.37.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.37.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -316,7 +316,8 @@ function reflectionRaySample(target,matrix,origin,ray){
  })();
 }
 let ceilingMirrorPose=null,ceilingMirrorBoat=null,ceilingMirrorRotation=null,ceilingMirrorPixel=null;
-const localSceneReflection=!new URLSearchParams(location.search).has('noSceneReflection');
+// Planar scene projection can reproduce invalid offshore silhouettes. Use directional sky radiance by default until depth-tested object reflections are validated.
+const localSceneReflection=new URLSearchParams(location.search).has('sceneReflection')&&!new URLSearchParams(location.search).has('noSceneReflection');
 const refinedSceneReflection=!new URLSearchParams(location.search).has('oldReflectionQuality');
 let reflectionPose=null,reflectionBoatPose=null,reflectionQuaternion=null,reflectionPixel=null;
 let surfaceMirror=null,surfaceMirrorCamera=null,surfaceMirrorMatrix=null,surfaceMirrorWeight=null,surfaceMirrorLast=-100,surfaceMirrorFault=false;
@@ -882,7 +883,7 @@ function createOceanMaterial(options){
    mat.thicknessNode=float(0);
    mat.userData.shoreTransmission=true;
   }
-  const unifiedInterface=!new URLSearchParams(location.search).has('noUnifiedInterface');
+  const unifiedInterface=new URLSearchParams(location.search).has('unifiedInterface')&&!new URLSearchParams(location.search).has('noUnifiedInterface');
   if(unifiedInterface){
    // Same reciprocal dielectric everywhere. Material transmission handles
    // the Fresnel lobe internally, so do not multiply by a second Fresnel term.
@@ -4641,7 +4642,7 @@ function sampleShoreBore(x,z,out=shoreSurfaceSample){
 }
 // World-fixed, finely tessellated surf ribbon. The radial ocean is
 // suppressed below its inner region; both surfaces overlap at the outer seam.
-const SURF_X=260,SURF_Z=72,SURF_IN=5.18,SURF_OUT=28.18;
+const SURF_X=160,SURF_Z=48,SURF_IN=5.18,SURF_OUT=28.18;
 let surfLast=-100;
 function createContinuousSurf(){
  const n=(SURF_X+1)*(SURF_Z+1),p=new Float32Array(n*3),c=new Float32Array(n*4),idx=[];
@@ -4658,8 +4659,8 @@ function createContinuousSurf(){
  for(let k=0;k<n;k++){uv[k*2]=p[k*3]/4;uv[k*2+1]=p[k*3+2]/4;}
  g.setAttribute('uv',new THREE.BufferAttribute(uv,2));
  g.setAttribute('normal',new THREE.BufferAttribute(new Float32Array(n*3),3).setUsage(THREE.DynamicDrawUsage));
- const mat=new THREE.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,transparent:true,depthWrite:false,side:THREE.DoubleSide,metalness:0,roughness:.16,ior:1.333,clearcoat:.45,clearcoatRoughness:.13,envMap:reflectionEnvironment||null,envMapIntensity:.38});
- if(surfaceNormalMap){mat.normalMap=surfaceNormalMap.clone();mat.normalMap.needsUpdate=true;mat.normalScale.set(.30,.30);}
+ // Foam only: no dielectric highlights, transmission or extra environment sampling.
+ const mat=new THREE.MeshBasicMaterial({color:0xffffff,vertexColors:true,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,forceSinglePass:true,alphaTest:.025,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1});
  shoreContinuousMesh=new THREE.Mesh(g,mat);shoreContinuousMesh.frustumCulled=false;shoreContinuousMesh.renderOrder=2;scene.add(shoreContinuousMesh);
  // Cache stationary terrain and interpolation coordinates.
  const d=new Float32Array(n);
@@ -4669,57 +4670,34 @@ function createContinuousSurf(){
 }
 const surfSample={};
 function updateContinuousSurf(t){
- if(!shoreContinuousMesh||!shoreHydro||t-surfLast<.05)return;
+ if(!shoreContinuousMesh||!shoreHydro||t-surfLast<(simTier===2?.12:.085))return;
  surfLast=t;
- const g=shoreContinuousMesh.geometry,p=g.attributes.position,c=g.attributes.color,normal=g.attributes.normal,bed=g.userData.bed;
- const tint=new Float32Array(3);
- const mat=shoreContinuousMesh.material;if(mat.normalMap)mat.normalMap.offset.set(t*.035,-t*.045);
+ const g=shoreContinuousMesh.geometry,p=g.attributes.position,c=g.attributes.color,bed=g.userData.bed;
+ const actor=walkMode&&player?player:boat;
  const clamp=v=>Math.max(0,Math.min(1,v));
  const smooth=v=>{v=clamp(v);return v*v*(3-2*v);};
  for(let i=0;i<=SURF_X;i++){
   const x=-65+130*i/SURF_X,coast=islandCoastZ(x),side=smooth((65-Math.abs(x))/5);
-  // Only one offshore sample per column, instead of one per vertex.
-  const outer=waveField(x,coast+SURF_OUT,t,{});
-  const inner=waveField(x,coast+25.5,t,{});
+  const local=actor?1-smooth((Math.abs(x-actor.position.x)-22)/18):1;
   for(let j=0;j<=SURF_Z;j++){
-   const k=i*(SURF_Z+1)+j,z=coast+SURF_IN+(SURF_OUT-SURF_IN)*j/SURF_Z,off=z-coast;
+   const k=i*(SURF_Z+1)+j,off=SURF_IN+(SURF_OUT-SURF_IN)*j/SURF_Z,z=coast+off;
+   if(local<.001){c.setXYZW(k,0,0,0,0);continue;}
    const b=sampleShoreBore(x,z,surfSample);
-   const seam=smooth((off-24.0)/(SURF_OUT-24.0));
-   const offshore=inner.height+(outer.height-inner.height)*seam;
-   const support=b.weight>0?1:0;
-   const eta=b.height*(1-seam)*support+offshore*(1-(1-seam)*support);
-   const h=Math.max(0,eta-bed[k]),wet=smooth(h/.035);
-   const fade=side*(1-smooth((off-26.0)/(SURF_OUT-26.0)));
-   const foam=clamp(b.foam*foamStrength*1.35);
-   const sx=b.sx*(1-seam)+outer.slopeX*seam,sz=b.sz*(1-seam)+outer.slopeZ*seam;
-   const micro=.025*Math.sin(x*4.7+z*6.1-t*3.4)+.018*Math.sin(x*8.9-z*5.2+t*4.1);
-   const inv=1/Math.hypot(sx+micro,1,sz-micro);
-   const nx=-(sx+micro)*inv,ny=inv,nz=-(sz-micro)*inv;
-   normal.setXYZ(k,nx,ny,nz);
-   const vx=camera.position.x-x,vy=camera.position.y-eta,vz=camera.position.z-z,vl=Math.max(.001,Math.hypot(vx,vy,vz));
-   const cos=clamp(Math.abs((vx*nx+vy*ny+vz*nz)/vl));
-   const fresnel=.0204+.9796*Math.pow(1-cos,5);
-   const path=h/Math.max(.38,Math.sqrt(1-(1-cos*cos)/(1.333*1.333)));
-   const extinction=1-Math.exp(-path*1.15),opacity=wet*fade*(fresnel*.30+(1-fresnel*.30)*extinction);
-   // Use the same spectral base as the offshore material; vary only
-   // optical path and aeration, not an independent coastal color.
-   oceanSpectralTint(x,z,eta,sx,sz,tint,0);
-   const ax=x-t*b.vx*.65,az=z-t*b.vz*.65;
-   const warp=Math.sin(ax*2.7+az*3.8)*.75;
-   const grain=.50+.24*Math.sin(ax*5.3+az*7.7+warp)+.16*Math.sin(ax*11.4-az*9.2-warp)+.10*Math.cos(ax*18.2+az*15.9);
-   const thin=1-smooth(b.depth/.18);
-   const advancing=smooth(-b.vz/.55);
-   const clumps=smooth((foam-grain*.42)/.32);
-   const density=foam*(.22+.78*clumps)*(1+thin*advancing*.65);
-   const white=clamp(1-Math.exp(-density*2.8));
-   const ground=off<=20.18?beachSurfaceHeight(x,z):bed[k];
-   const surface=off<=20.18?ground+b.depth:b.height;
-   p.setY(k,Math.max(ground+.006,surface+.012));
-   const coverage=side*smooth(b.depth/.009)*b.weight*white*(.85+.15*thin);
-   c.setXYZW(k,.85,.93,.95,coverage);
+   const foam=clamp(b.foam*foamStrength*.85);
+   if(b.depth<.003||foam<.035||b.weight<.01){p.setY(k,bed[k]-.015);c.setXYZW(k,0,0,0,0);continue;}
+   const thin=1-smooth(b.depth/.20),advancing=smooth(-b.vz/.55),draining=smooth(b.vz/.55);
+   const ax=x-t*b.vx*.4,az=z-t*b.vz*.4;
+   const warp=wwNoise(ax*.8,az*.8,71)-.5;
+   const grain=wwNoise(ax*2.1+warp,az*(2.8-1.5*draining)-warp,92);
+   const lace=1-smooth(Math.abs(grain-.5)*4.8);
+   const density=smooth((foam-.12)/.65)*(.20+.80*lace);
+   const coverage=local*side*b.weight*smooth(b.depth/.015)*density*(.48+.32*thin*advancing)*(1-.40*thin*draining);
+   const surface=off<=20.18?bed[k]+b.depth:b.height;
+   p.setY(k,Math.max(bed[k]+.003,surface+.006));
+   c.setXYZW(k,.76,.86,.88,coverage);
   }
  }
- p.needsUpdate=true;c.needsUpdate=true;normal.needsUpdate=true;
+ p.needsUpdate=true;c.needsUpdate=true;
 }
 const sandMoistureSample={};
 function updateTropicalShoreline(t){
@@ -5094,9 +5072,9 @@ function makeSurface(){
  if(!wakeSolver)wakeSolver=createWakeSolver({segments:112,size:34});
  // Reduced CPU wave samples while preserving high-frequency optical
  // detail in the existing animated normal maps.
- const angularBase=detailIndex===0?64:detailIndex===1?80:104;
+ const angularBase=detailIndex===0?56:detailIndex===1?68:96;
  const angular=angularBase+(waveSmoothness>0?Math.round(waveSmoothness*14):0);
- const nearStep=(detailIndex===0?.46:detailIndex===1?.36:.25)/
+ const nearStep=(detailIndex===0?.52:detailIndex===1?.42:.28)/
    (1+Math.min(2,waveSmoothness)*.18);
  const nearRadii=[];
  for(let radius=nearStep;radius<LOCAL_RADIUS;radius+=nearStep)nearRadii.push(radius);
@@ -9587,7 +9565,7 @@ function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  const perforation=.28+.72*lace;
  const f=Math.max(0,Math.min(1,b.foam*foamStrength*(naturalWaveWhitewater?1.65:1.6)+swash*.85-grain*(naturalWaveWhitewater?.40-.22*thin:.38)));
  const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
- const white=Math.min(.93,1-Math.exp(-f*2.6-gas*.45))*b.weight*Math.min(1,b.depth/.006)*(1-thin*.45*(1-perforation));
+ const white=Math.min(.64,1-Math.exp(-f*1.7-gas*.30))*b.weight*Math.min(1,b.depth/.008)*(1-thin*.70*(1-perforation));
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
 }
 function animateWaves(t){
@@ -11007,7 +10985,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.37.0 volumetric fallback: '+volumeMarchFault);
+ status('28.37.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11442,4 +11420,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.37.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.37.1 -->

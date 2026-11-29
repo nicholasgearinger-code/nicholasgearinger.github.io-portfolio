@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.40.0 Particle-carried coastal multiphase prototype</title>
+<title>Rift Water Lab · WebGPU 28.40.1 GPU coastal mixture projection prototype</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.40.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.40.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -9267,6 +9267,56 @@ function startAP(p,t){
  apGrid=g;apOwner=p;
 }
 // Reduced-order multiphase state carried by the coastal FLIP particles.
+// Coastal GPU mixture projection. Air fraction is carried in particle pos.w.
+let coastalMixGPU=null,coastalMixStarting=false,coastalMixFault='',coastalMixPending=false;
+async function initCoastalMixGPU(){
+ if(coastalMixGPU||coastalMixStarting||coastalMixFault||new URLSearchParams(location.search).has('cpuCoastalFLIP'))return;
+ const d=rendererGPUDevice()||fluid3?.d;if(!d)return;
+ coastalMixStarting=true;
+ try{
+  let code=apGPUCode;
+  const edit=(a,b)=>{if(!code.includes(a))throw Error('Coastal mixture shader anchor missing');code=code.replace(a,b);};
+  edit('@group(0) @binding(7) var<storage,read_write> div:array<f32>;','@group(0) @binding(7) var<storage,read_write> div:array<f32>;\n@group(0) @binding(8) var<storage,read> solid:array<u32>;');
+  edit('fn wet(q:vec3i)->bool{if(!inside(q)){return false;}return grid[idx(q)].w>.01;}','fn blocked(q:vec3i)->bool{if(!inside(q)){return true;}return solid[idx(q)]!=0u;}\nfn wet(q:vec3i)->bool{if(blocked(q)){return false;}return grid[idx(q)].w>.01;}');
+  edit('if(!inside(q)){return vec3f(0);}return grid[idx(q)].xyz;','if(blocked(q)){return vec3f(0);}return grid[idx(q)].xyz;');
+  edit('if(!inside(q)){return center;}if(!wet(q))','if(blocked(q)){return center;}if(!wet(q))');
+  edit('if(!inside(q)){continue;}let wv=', 'if(blocked(q)){continue;}let wv=');
+  edit('atomicAdd(&acc[j].mass,i32(round(w*4096.)));','let mass=w*clamp(1.-p.pos.w*.75,.35,1.);atomicAdd(&acc[j].mass,i32(round(mass*4096.)));');
+  for(const axis of ['x','y','z'])edit('round(w*v.'+axis+'*4096.)','round(mass*v.'+axis+'*4096.)');
+  edit('let m=f32(atomicLoad(&acc[i].mass));','let m=select(f32(atomicLoad(&acc[i].mass)),0.,solid[i]!=0u);');
+  edit('let next=p.pos.xyz+p.vel.xyz*cfg.dt;let bounded=clamp(next,vec3f(.08),vec3f(16.*cfg.h-.08));p.vel=vec4f(select(p.vel.xyz,-.12*p.vel.xyz,next!=bounded),0);p.pos=vec4f(bounded,1);particles[i]=p;', 'let next=p.pos.xyz+p.vel.xyz*cfg.dt;var bounded=clamp(next,vec3f(.08),vec3f(16.*cfg.h-.08));p.vel=vec4f(select(p.vel.xyz,-.12*p.vel.xyz,next!=bounded),0);if(blocked(vec3i(floor(bounded/cfg.h)))){bounded=p.pos.xyz;p.vel=vec4f(p.vel.x*.5,max(0.,p.vel.y),p.vel.z*.5,0.);}p.pos=vec4f(bounded,p.pos.w);particles[i]=p;');
+  const m=d.createShaderModule({code}),info=await m.getCompilationInfo();const errors=info.messages.filter(v=>v.type==='error');if(errors.length)throw Error(errors.map(v=>v.message).join('; '));
+  const layout=d.createBindGroupLayout({entries:Array.from({length:9},(_,binding)=>({binding,visibility:GPUShaderStage.COMPUTE,buffer:{type:binding===0?'uniform':binding===8?'read-only-storage':'storage'}}))});
+  const pl=d.createPipelineLayout({bindGroupLayouts:[layout]}),pipelines={};
+  for(const entryPoint of ['clear','deposit','normalizeGrid','divergence','jacobi','project','transfer'])pipelines[entryPoint]=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint}});
+  const buf=size=>d.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC});
+  const params=d.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST}),particles=buf(AP_MAX*80),solid=buf(AP_C*4);
+  const buffers=[params,particles,buf(AP_C*16),buf(AP_C*16),buf(AP_C*16),buf(AP_C*4),buf(AP_C*4),buf(AP_C*4),solid];
+  const bind=b=>d.createBindGroup({layout,entries:b.map((buffer,binding)=>({binding,resource:{buffer}}))});
+  const alternate=buffers.slice();[alternate[5],alternate[6]]=[alternate[6],alternate[5]];
+  coastalMixGPU={d,pipelines,params,particles,solid,group:bind(buffers),alternate:bind(alternate),stage:d.createBuffer({size:AP_MAX*80,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST})};
+ }catch(e){coastalMixFault=String(e?.message||e);console.warn('Coastal mixture GPU fallback',e);}finally{coastalMixStarting=false;}
+}
+function dispatchCoastalMix(g,dt,t){
+ const f=coastalMixGPU;if(!f||coastalMixPending||!g.particles.length)return false;
+ const d=f.d,count=g.particles.length,owner=apOwner,data=new Float32Array(count*20);
+ for(let i=0;i<count;i++){const p=g.particles[i],k=i*20;data.set([p.x,p.y,p.z,p.gas||0,...p.v,0],k);for(let j=0;j<3;j++)data.set(p.c.subarray(j*3,j*3+3),k+8+j*4);}
+ const u=new ArrayBuffer(16),steps=Math.max(1,Math.ceil(dt/.03));new Uint32Array(u)[0]=count;new Float32Array(u).set([dt/steps,AP_H],1);
+ let scoped=false;
+ try{
+  d.queue.writeBuffer(f.particles,0,data);d.queue.writeBuffer(f.solid,0,Uint32Array.from(g.solid));d.queue.writeBuffer(f.params,0,u);
+  d.pushErrorScope('validation');scoped=true;
+  const enc=d.createCommandEncoder(),pass=(name,n,group=f.group)=>{const p=enc.beginComputePass();p.setPipeline(f.pipelines[name]);p.setBindGroup(0,group);p.dispatchWorkgroups(n);p.end();};
+  for(let i=0;i<steps;i++){pass('clear',64);pass('deposit',Math.ceil(count/64));pass('normalizeGrid',64);pass('divergence',64);for(let j=0;j<10;j++)pass('jacobi',64,j%2?f.alternate:f.group);pass('project',64);pass('transfer',Math.ceil(count/64));}
+  enc.copyBufferToBuffer(f.particles,0,f.stage,0,count*80);coastalMixPending=true;d.queue.submit([enc.finish()]);const validation=d.popErrorScope();scoped=false;
+  Promise.allSettled([validation,f.stage.mapAsync(GPUMapMode.READ)]).then(r=>{
+   if(r[1].status==='rejected')throw r[1].reason;const a=new Float32Array(f.stage.getMappedRange()).slice(0,count*20);f.stage.unmap();
+   if(r[0].status==='rejected')throw r[0].reason;if(r[0].value)throw r[0].value;if(apGrid!==g||apOwner!==owner)return;
+   for(let i=0;i<count;i++){const p=g.particles[i],k=i*20;if(!Number.isFinite(a[k]+a[k+1]+a[k+2]+a[k+4]+a[k+5]+a[k+6]))throw Error('Nonfinite coastal GPU liquid');p.x=a[k];p.y=a[k+1];p.z=a[k+2];for(let j=0;j<3;j++){p.v[j]=a[k+4+j];p.c.set(a.subarray(k+8+j*4,k+11+j*4),j*3);}const bed=coastalAPBed(g.ox+p.x,g.oz+p.z)-g.oy+.045;if(p.y<bed){p.y=Math.min(AP_N*AP_H-.08,bed);p.v[1]=Math.max(0,p.v[1]);}}
+   advanceCoastalPhases(g,dt);processAPImpacts(g,clockTime);updateReconstruction(g,clockTime);
+  }).catch(e=>{coastalMixFault=String(e?.message||e);coastalMixGPU=null;console.warn('Coastal mixture GPU fallback',e);}).finally(()=>{coastalMixPending=false;});return true;
+ }catch(e){if(scoped)d.popErrorScope().catch(()=>{});coastalMixFault=String(e?.message||e);coastalMixGPU=null;coastalMixPending=false;return false;}
+}
 function advanceCoastalPhases(g,dt){
  const span=AP_N*AP_H,cellGas=g.phaseGas||(g.phaseGas=new Float32Array(AP_C)),cellCount=g.phaseCount||(g.phaseCount=new Float32Array(AP_C));
  cellGas.fill(0);cellCount.fill(0);
@@ -9332,9 +9382,11 @@ function updateAP(dt,t){
  if(!apGPU&&!apGPUFault)initAPGPU();
  if(apGPU&&!rcGPU&&!rcGPUFault)initRCGPU();
  apClock+=dt;const cadence=simTier===2?.10:simTier===1?.067:.05;
- if(apGPUPending)return;
+ if(apGPUPending||coastalMixPending)return;
+ if(apGrid.coastal&&!coastalMixGPU&&!coastalMixFault)initCoastalMixGPU();
  if(apClock<cadence)return;
  const elapsed=Math.min(.12,apClock);apClock=0;
+ if(apGrid.coastal&&dispatchCoastalMix(apGrid,elapsed,t))return;
  if(apGPU&&!apGrid.coastal&&dispatchAPGPU(apGrid,elapsed,t))return;
  try{
   const steps=Math.ceil(elapsed/(simTier===2?.04:.032));
@@ -11103,7 +11155,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.40.0 volumetric fallback: '+volumeMarchFault);
+ status('28.40.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11538,4 +11590,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.40.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.40.1 -->

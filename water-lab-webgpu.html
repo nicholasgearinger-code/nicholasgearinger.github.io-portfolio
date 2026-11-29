@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.35.0 Density-resolved volumetric whitewater</title>
+<title>Rift Water Lab · WebGPU 28.35.1 Energy-conserving whitewater optics</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.35.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.35.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6033,7 +6033,9 @@ function updateBubbleVolume(t){
  for(let j=0;j<FOAM_GRID;j++)for(let i=0;i<FOAM_GRID;i++){
   const x=foamOriginX+i*FOAM_STEP,z=foamOriginZ+j*FOAM_STEP;
   const cell=j*FOAM_GRID+i;
-  const h=heights[(j>>1)*32+(i>>1)];
+  const hx=i*.5,hz=j*.5,ix=Math.floor(hx),iz=Math.floor(hz),jx=Math.min(31,ix+1),jz=Math.min(31,iz+1);
+  const ax=hx-ix,az=hz-iz;
+  const h=(heights[iz*32+ix]*(1-ax)+heights[iz*32+jx]*ax)*(1-az)+(heights[jz*32+ix]*(1-ax)+heights[jz*32+jx]*ax)*az;
   let tau=0;
   for(let k=0;k<FOAM_LAYERS;k++){
    const gas=Math.max(0,Math.min(1,(entrainedAir[k*FOAM_PLANE+cell]-.065)*.85));
@@ -10770,7 +10772,7 @@ function buildVolumeMarch(composed,sceneDepth){
      const gas=sampleBubbleVolume(point);
      if(variableWaterMatter)localGas.assign(gas.density);
      const extinction=gas.density.mul(volumetricWhitewater?gas.fine.mul(2.6).add(1.1):float(1.65));
-     const slice=float(1).sub(extinction.mul(step.min(volumetricWhitewater?1.2:.65)).negate().exp());
+     const slice=float(1).sub(extinction.mul(volumetricWhitewater?step:step.min(.65)).negate().exp());
      const mu=ray.dot(volumeMarchLightDirection).clamp(-1,1);
      const lobe=float(.6975).div(float(1.3025).sub(mu.mul(1.1)).max(.2025).pow(1.5)).clamp(.22,2.2);
      const core=smoothstep(.08,.42,gas.density);
@@ -10778,7 +10780,7 @@ function buildVolumeMarch(composed,sceneDepth){
      const tint=(volumetricWhitewater?vec3(.46,.73,.78).mul(float(1).sub(core)).add(vec3(.94,.98,1).mul(core)):vec3(.84,.96,1)).mul(distance.mul(vec3(-.10,-.035,-.018)).exp());
      bubbleRadiance.addAssign(tint.mul(illumination).mul(slice).mul(bubbleTransmission));
      bubbleTransmission.mulAssign(float(1).sub(slice));
-     bubbleTransmission.assign(bubbleTransmission.max(volumetricWhitewater?.06:.48));
+     bubbleTransmission.assign(bubbleTransmission.max(volumetricWhitewater?0:.48));
     });
    }
    const depth=point.y.negate().max(0);
@@ -10939,7 +10941,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.35.0 volumetric fallback: '+volumeMarchFault);
+ status('28.35.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11374,4 +11376,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.35.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.35.1 -->

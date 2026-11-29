@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.9 Spatially varying water matter optics</title>
+<title>Rift Water Lab · WebGPU 28.21.0 GPU 3D sediment transport</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.9</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.21.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2454,6 +2454,109 @@ let indirectScatterNode=null;
 let directionalAtlas=null,directionalPixels=null,spectralAtlas=null,spectralPixels=null;
 let lightAtlas=null,lightPixels=null,lightControls=null,lightGPU=null,lightStarting=false,lightFault='',lightFrames=0;
 const lightFieldEnabled=!new URLSearchParams(location.search).has('noLightField');
+
+// Island-fixed sediment grid: 64 x 64 x 12, 2 m horizontal / 0.6 m vertical.
+const sedimentTransportEnabled=variableWaterMatter&&!new URLSearchParams(location.search).has('noSedimentTransport');
+const SED_N=64,SED_L=12,SED_SPAN=128,SED_DZ=.6,SED_BYTES=SED_N*SED_N*SED_L*4;
+let sedimentAtlas=null,sedimentControls=null,sedimentGPU=null,sedimentStarting=false,sedimentFault='';
+function initSedimentAtlas(){
+ if(!sedimentTransportEnabled||sedimentAtlas||!oceanTSL)return;
+ sedimentAtlas=new THREE.DataTexture(new Uint8Array(SED_BYTES),SED_N,SED_N*SED_L,THREE.RGBAFormat);
+ sedimentAtlas.minFilter=sedimentAtlas.magFilter=THREE.LinearFilter;sedimentAtlas.generateMipmaps=false;sedimentAtlas.needsUpdate=true;
+ sedimentControls=oceanTSL.uniform(0);
+}
+const sedimentCode=`
+const N:u32=64u;const L:u32=12u;const PL:u32=N*N;
+@group(0) @binding(0) var<storage,read> old:array<f32>;
+@group(0) @binding(1) var<storage,read_write> next:array<f32>;
+@group(0) @binding(2) var<storage,read_write> packed:array<u32>;
+@group(0) @binding(3) var<storage,read> cfg:array<f32>;
+fn coast(x:f32)->f32{return -39.0+x*x/155.0+1.05*sin(x*0.105)+0.42*sin(x*0.235+1.1);}
+fn bed(x:f32,z:f32)->f32{
+ let off=z-coast(x)-20.18;
+ let shelf=0.10+5.6*smoothstep(0.0,27.0,max(0.0,off));
+ return mix(shelf,8.0,smoothstep(56.0,65.0,abs(x)));
+}
+fn get(x:i32,y:i32,k:i32)->f32{
+ if(x<0||y<0||k<0||x>=i32(N)||y>=i32(N)||k>=i32(L)){return 0.0;}
+ return old[u32(k)*PL+u32(y)*N+u32(x)];
+}
+fn sample(q:vec3f)->f32{
+ let i=vec3i(floor(q));let f=fract(q);
+ let a=mix(mix(get(i.x,i.y,i.z),get(i.x+1,i.y,i.z),f.x),mix(get(i.x,i.y+1,i.z),get(i.x+1,i.y+1,i.z),f.x),f.y);
+ let b=mix(mix(get(i.x,i.y,i.z+1),get(i.x+1,i.y,i.z+1),f.x),mix(get(i.x,i.y+1,i.z+1),get(i.x+1,i.y+1,i.z+1),f.x),f.y);
+ return mix(a,b,f.z);
+}
+@compute @workgroup_size(8,8,1)
+fn evolve(@builtin(global_invocation_id) id:vec3u){
+ if(id.x>=N||id.y>=N||id.z>=L){return;}
+ let k=id.z*PL+id.y*N+id.x;
+ let x=(f32(id.x)+0.5)*2.0-64.0;let z=(f32(id.y)+0.5)*2.0-32.0;
+ let depth=(f32(id.z)+0.5)*0.6;let off=z-coast(x)-20.18;let h=bed(x,z);
+ if(off<0.0||depth>h||abs(x)>65.0){next[k]=0.0;packed[k]=0u;return;}
+ let dt=cfg[0];let t=cfg[1];let wave=cfg[2];
+ let surf=(1.0-smoothstep(3.0,24.0,off))*exp(-depth*0.18);
+ let orbital=sin(x*0.17+z*0.24-t*1.2)*wave*surf;
+ let wake=exp(-dot(vec2f(x-cfg[3],z-cfg[4]),vec2f(x-cfg[3],z-cfg[4]))/28.0)*cfg[5]*exp(-depth*0.5);
+ let turbulence=clamp(abs(orbital)*0.55+wake*0.35,0.0,1.5);
+ let velocity=vec3f(0.18+0.42*orbital,0.13+0.35*orbital,0.045-turbulence*0.19);
+ let grid=vec3f(id);
+ let adv=sample(grid-velocity*dt/vec3f(2.0,2.0,0.6));
+ let nearBed=exp(-max(0.0,h-depth)*1.6);
+ let resuspend=nearBed*surf*max(0.0,wave*0.4+abs(orbital)*0.8-0.12)*0.12+wake*nearBed*0.06;
+ let i=vec3i(id);
+ let avg=(get(i.x-1,i.y,i.z)+get(i.x+1,i.y,i.z)+get(i.x,i.y-1,i.z)+get(i.x,i.y+1,i.z)+get(i.x,i.y,i.z-1)+get(i.x,i.y,i.z+1))/6.0;
+ let mixed=mix(adv,avg,clamp(dt*(0.06+0.30*turbulence),0.0,0.25));
+ let density=clamp(mixed*exp(-dt*(0.025+nearBed*0.12))+dt*resuspend,0.0,1.0);
+ next[k]=density;packed[k]=u32(round(density*255.0))|0xff000000u;
+}
+`;
+async function initSedimentGPU(d){
+ if(!sedimentAtlas||sedimentGPU||sedimentStarting||sedimentFault)return;
+ sedimentStarting=true;
+ try{
+  const m=d.createShaderModule({code:sedimentCode}),info=await m.getCompilationInfo();
+  if(info.messages.some(v=>v.type==='error'))throw Error(info.messages.filter(v=>v.type==='error').map(v=>v.message).join('; '));
+  const pipeline=await d.createComputePipelineAsync({layout:'auto',compute:{module:m,entryPoint:'evolve'}});
+  const usage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST;
+  const a=d.createBuffer({size:SED_BYTES,usage}),b=d.createBuffer({size:SED_BYTES,usage}),packed=d.createBuffer({size:SED_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC}),cfg=d.createBuffer({size:32,usage});
+  const bind=(prev,next)=>d.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[prev,next,packed,cfg].map((buffer,binding)=>({binding,resource:{buffer}}))});
+  await renderer.initTexture(sedimentAtlas);
+  const native=renderer.backend.get(sedimentAtlas)?.texture;
+  if(!native||native.format!=='rgba8unorm'||!(native.usage&GPUTextureUsage.COPY_DST))throw Error('Sediment texture direct path unavailable');
+  sedimentGPU={d,pipeline,a,b,packed,cfg,ab:bind(a,b),ba:bind(b,a),native,flip:false,last:-1,pending:false};
+ }catch(e){sedimentFault=String(e?.message||e);console.warn('Sediment transport fallback',e);}
+ finally{sedimentStarting=false;}
+}
+function updateSedimentGPU(t){
+ if(!sedimentAtlas||sedimentFault)return;
+ const d=rendererGPUDevice();if(!d)return;
+ if(!sedimentGPU){void initSedimentGPU(d);return;}
+ const g=sedimentGPU;if(g.pending||t-g.last<.15)return;
+ if(renderer.backend.get(sedimentAtlas)?.texture!==g.native){sedimentControls.value=0;return;}
+ const dt=g.last<0?.15:Math.min(.25,Math.max(.02,t-g.last));
+ const speed=boat?Math.min(2,Math.abs(Number($('boatSpeed')?.textContent?.match(/[0-9.]+/)?.[0]||0))):0;
+ try{
+  d.queue.writeBuffer(g.cfg,0,new Float32Array([dt,t,waveHeight,boat?.position.x??1000,boat?.position.z??1000,speed,0,0]));
+  d.pushErrorScope('validation');
+  const enc=d.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(g.pipeline);pass.setBindGroup(0,g.flip?g.ba:g.ab);pass.dispatchWorkgroups(8,8,SED_L);pass.end();
+  enc.copyBufferToTexture({buffer:g.packed,bytesPerRow:SED_N*4,rowsPerImage:SED_N*SED_L},{texture:g.native},{width:SED_N,height:SED_N*SED_L,depthOrArrayLayers:1});
+  d.queue.submit([enc.finish()]);g.pending=true;g.flip=!g.flip;g.last=t;
+  d.popErrorScope().then(e=>{if(e){sedimentFault=e.message;sedimentControls.value=0;}else sedimentControls.value=1;}).catch(e=>{sedimentFault=String(e);sedimentControls.value=0;}).finally(()=>{g.pending=false;});
+ }catch(e){sedimentFault=String(e);sedimentControls.value=0;d.popErrorScope().catch(()=>{});}
+}
+function sampleSediment(point){
+ const {float,vec2,texture,smoothstep}=oceanTSL;
+ if(!sedimentAtlas||!sedimentControls)return float(0);
+ const q=vec2(point.x.add(64).div(128),point.z.add(32).div(128));
+ const depth=point.y.negate();
+ const layer=depth.div(.6).sub(.5).clamp(0,SED_L-1),lo=layer.floor(),hi=lo.add(1).min(SED_L-1);
+ const px=q.clamp(0,1).mul(SED_N-1).add(.5);
+ const a=texture(sedimentAtlas,vec2(px.x.div(SED_N),px.y.add(lo.mul(SED_N)).div(SED_N*SED_L))).r;
+ const b=texture(sedimentAtlas,vec2(px.x.div(SED_N),px.y.add(hi.mul(SED_N)).div(SED_N*SED_L))).r;
+ const edge=smoothstep(0,.04,q.x).mul(smoothstep(0,.04,q.y)).mul(float(1).sub(smoothstep(.96,1,q.x))).mul(float(1).sub(smoothstep(.96,1,q.y)));
+ return a.add(b.sub(a).mul(layer.sub(lo))).mul(edge).mul(smoothstep(0,.25,depth)).mul(float(1).sub(smoothstep(6.5,7.2,depth))).mul(sedimentControls);
+}
 function initLightAtlas(){
  if(!lightFieldEnabled||!oceanTSL||lightAtlas)return;
  lightPixels=new Uint8Array(LIGHT_BYTES);
@@ -2469,6 +2572,7 @@ function initLightAtlas(){
  if(directionalRadianceCache&&spectralRadiance){spectralPixels=new Uint8Array(LIGHT_BYTES);spectralAtlas=new THREE.DataTexture(spectralPixels,LIGHT_N,LIGHT_N*LIGHT_LAYERS,THREE.RGBAFormat);spectralAtlas.minFilter=spectralAtlas.magFilter=THREE.LinearFilter;spectralAtlas.generateMipmaps=false;spectralAtlas.needsUpdate=true;}
  lightControls=oceanTSL.uniform(new THREE.Vector4(0,0,64,0));
  indirectScatterNode=oceanTSL.uniform(0);
+ initSedimentAtlas();
 }
 function sampleLightField(position){
  if(!lightAtlas||!lightControls)return null;
@@ -3268,6 +3372,7 @@ async function initLightGPU(f){
  finally{lightStarting=false;}
 }
 function dispatchLightGPU(f,t,cx,cz,width){
+ if(sedimentTransportEnabled)updateSedimentGPU(t);
  if(!lightAtlas||lightFault||(!underwaterActive&&!unifiedReceiverOptics))return;
  if(!lightGPU){void initLightGPU(f);return;}
  const g=lightGPU;
@@ -10538,7 +10643,7 @@ function buildVolumeMarch(composed,sceneDepth){
    const coast=point.x.mul(point.x).div(155).sub(39).add(point.x.mul(.105).sin().mul(1.05)).add(point.x.mul(.235).add(1.1).sin().mul(.42));
    const offshore=point.z.sub(coast).sub(20.18);
    const coastal=float(1).sub(smoothstep(2,32,offshore.max(0))).mul(smoothstep(-2,1,offshore)).mul(float(1).sub(smoothstep(56,65,point.x.abs())));
-   const sediment=variableWaterMatter?coastal.mul(localDepth.mul(-.12).exp()).mul(.045).add(localGas.mul(.025)):float(0);
+   const sediment=variableWaterMatter?coastal.mul(localDepth.mul(-.12).exp()).mul(sedimentTransportEnabled&&sedimentControls?float(.045).sub(sedimentControls.mul(.032)):float(.045)).add(localGas.mul(.025)).add(sedimentTransportEnabled?sampleSediment(point).mul(.28):float(0)):float(0);
    const extraSigma=vec3(1.15,1,.85).mul(sediment);
    const sigma=volumeSpectralSigma.add(extraSigma).max(vec3(.001));
    const localScatter=volumeScatterCoefficient.add(sediment.mul(.72));
@@ -10659,7 +10764,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.9 volumetric fallback: '+volumeMarchFault);
+ status('28.21.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11091,4 +11196,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.9 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.21.0 -->

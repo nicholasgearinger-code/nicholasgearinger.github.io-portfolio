@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.44.6 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.44.7 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.6</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.7</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -732,6 +732,10 @@ function updateColorProbe(t){
       const contactFade=soft(.003,.055,tropicalDepth);
       const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage.mul(.65)));
       opticalColor=opticalColor.mul(float(1).sub(clearFilm)).add(captured.mul(clearFilm));
+      // Fade the entire composite (including foam and specular) to the exact
+      // unrefracted scene sample before the mesh intersects the beach.
+      const contactCoverage=soft(.025,.095,tropicalDepth);
+      opticalColor=captured.mul(float(1).sub(contactCoverage)).add(opticalColor.mul(contactCoverage));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
       refractionProbeMaterial.depthTest=true;
@@ -10065,10 +10069,10 @@ function animateWaves(t){
    const contactDepth=swashContactDepth;
    const contact=Math.max(0,Math.min(1,contactDepth/.035));
    const edgeFade=Math.max(0,Math.min(1,(contactDepth-.0015)/.012));
-   const wetSurface=ground+contactDepth*edgeFade-.012;
+   const wetSurface=ground+contactDepth*edgeFade-.006;
    const contactBlend=Math.max(swashBlend,1-contact*contact*(3-2*contact));
    waterY+=(wetSurface-waterY)*contactBlend;
-   const bury=Math.max(0,Math.min(1,(.018-contactDepth)/.015));
+   const bury=Math.max(0,Math.min(1,(.010-contactDepth)/.008));
    const burySmooth=bury*bury*(3-2*bury);
    waterY+=(Math.min(waterY,ground-.018)-waterY)*burySmooth;
   }
@@ -11393,7 +11397,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.44.6 volumetric fallback: '+volumeMarchFault);
+ status('28.44.7 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11830,4 +11834,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.44.6 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.44.7 -->

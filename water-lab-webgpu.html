@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.20.5 Directional volumetric secondary paths</title>
+<title>Rift Water Lab · WebGPU 28.20.6 GPU directional radiance caching</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.5</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.20.6</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -2438,6 +2438,7 @@ function buildUnderwaterScene(){
 }
 // Refine the same bounded light volume, concentrating vertical samples
 // near the surface. Low-resolution comparison remains available by URL.
+const directionalRadianceCache=!new URLSearchParams(location.search).has('noDirectionalCache');
 const photonRadiance3D=!new URLSearchParams(location.search).has('oldRadianceField');
 const LIGHT_FINE=!new URLSearchParams(location.search).has('coarseLightField');
 const LIGHT_N=LIGHT_FINE?128:96,LIGHT_LAYERS=LIGHT_FINE?8:6,LIGHT_BYTES=LIGHT_N*LIGHT_N*LIGHT_LAYERS*4;
@@ -2447,6 +2448,7 @@ const LIGHT_ROW_BYTES=LIGHT_N*4,LIGHT_COPY_ROW=Math.ceil(LIGHT_ROW_BYTES/256)*25
 const LIGHT_COPY_BYTES=LIGHT_COPY_ROW*LIGHT_N*LIGHT_LAYERS;
 let indirectScatterStrength=new URLSearchParams(location.search).has('noIndirectScatter')?0:.65;
 let indirectScatterNode=null;
+let directionalAtlas=null,directionalPixels=null;
 let lightAtlas=null,lightPixels=null,lightControls=null,lightGPU=null,lightStarting=false,lightFault='',lightFrames=0;
 const lightFieldEnabled=!new URLSearchParams(location.search).has('noLightField');
 function initLightAtlas(){
@@ -2455,6 +2457,12 @@ function initLightAtlas(){
  lightAtlas=new THREE.DataTexture(lightPixels,LIGHT_N,LIGHT_N*LIGHT_LAYERS,THREE.RGBAFormat);
  lightAtlas.minFilter=lightAtlas.magFilter=THREE.LinearFilter;
  lightAtlas.wrapS=lightAtlas.wrapT=THREE.ClampToEdgeWrapping;lightAtlas.generateMipmaps=false;lightAtlas.needsUpdate=true;
+ if(directionalRadianceCache){
+  directionalPixels=new Uint8Array(LIGHT_BYTES);
+  directionalAtlas=new THREE.DataTexture(directionalPixels,LIGHT_N,LIGHT_N*LIGHT_LAYERS,THREE.RGBAFormat);
+  directionalAtlas.minFilter=directionalAtlas.magFilter=THREE.LinearFilter;
+  directionalAtlas.generateMipmaps=false;directionalAtlas.needsUpdate=true;
+ }
  lightControls=oceanTSL.uniform(new THREE.Vector4(0,0,64,0));
  indirectScatterNode=oceanTSL.uniform(0);
 }
@@ -2478,7 +2486,13 @@ function sampleLightField(position){
  const radiance=photonRadiance3D?a.a.add(b.a.sub(a.a).mul(layer.sub(lo))):diffuse;
  const mask=float(1).sub(smoothstep(.28,.46,q.length())).mul(smoothstep(.025,.18,depth)).mul(float(1).sub(smoothstep(LIGHT_DEPTHS[LIGHT_LAYERS-2],LIGHT_DEPTHS[LIGHT_LAYERS-1]+1,depth))).mul(u.w);
  const focusFade=float(1).sub(smoothstep(3,8,depth));
- return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,radiance,finePhoton:finePhoton.mul(focusFade)};
+ let directional=null;
+ if(directionalAtlas){
+  const da=texture(directionalAtlas,vec2(px.x.div(LIGHT_N),px.y.add(lo.mul(LIGHT_N)).div(LIGHT_N*LIGHT_LAYERS)));
+  const db=texture(directionalAtlas,vec2(px.x.div(LIGHT_N),px.y.add(hi.mul(LIGHT_N)).div(LIGHT_N*LIGHT_LAYERS)));
+  directional=da.add(db.sub(da).mul(layer.sub(lo)));
+ }
+ return {energy:diffuse.add(energy.sub(diffuse).mul(focusFade)),mask,diffuse,radiance,directional,finePhoton:finePhoton.mul(focusFade)};
 }
 // A small orthographic optical blocker atlas. Each texel stores the highest
 // solid intersection along the mean refracted sunlight direction.
@@ -3059,6 +3073,33 @@ fn shade(@builtin(global_invocation_id) id:vec3u){
  }
  let radiance=u32(round(255.0*clamp(1.0-exp(-volumeEnergy*0.75),0.0,1.0)));
  result[k]=v|(diffuse<<8u)|(finePhoton<<16u)|(radiance<<24u);
+ if(${directionalRadianceCache?'true':'false'}){
+  // Four azimuthal incoming-radiance lobes, gathering photon energy from the same world-space strata.
+  var packed=0u;
+  let travel=min(3.5,0.65+depths[id.z]*0.32);
+  let upper=max(id.z,1u)-1u;
+  let rise=depths[id.z]-depths[upper];
+  let offset=max(1,i32(round(travel*0.75*NF/p[3])));
+  let directions=array<vec2i,4>(vec2i(1,0),vec2i(-1,0),vec2i(0,-1),vec2i(0,1));
+  for(var j=0u;j<4u;j++){
+   var gather=0.0;var weights=0.0;
+   for(var tap=1;tap<=2;tap++){
+    let cell=vec2i(id.xy)+directions[j]*offset*tap/2;
+    if(any(cell<vec2i(0))||any(cell>=vec2i(i32(N)))){continue;}
+    let cellWorld=vec2f(p[1],p[2])+vec2f((f32(cell.x)+0.5)/NF-0.5,0.5-(f32(cell.y)+0.5)/NF)*p[3];
+    let sampleDepth=depths[upper];
+    if(sampleDepth>bedDepth(cellWorld)){continue;}
+    let idx=upper*N*N+u32(cell.y)*N+u32(cell.x);
+    let e=f32(atomicLoad(&energy[idx]))/65536.0;
+    let segment=length(vec2f(rise,travel*f32(tap)*0.5));
+    let w=exp(-segment*max(p[6],0.015));
+    gather+=min(e,volumeEnergy*3.0+0.25)*w;weights+=1.0;
+   }
+   let lobe=select(0.0,1.0-exp(-gather/max(weights,1.0)*0.75),weights>0.0);
+   packed|=u32(round(255.0*clamp(lobe,0.0,1.0)))<<(j*8u);
+  }
+  result[k+N*N*${LIGHT_LAYERS}u]=packed;
+ }
 }
 `;
 }
@@ -3073,8 +3114,8 @@ async function initLightGPU(f){
   const trace=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'trace'}});
   const shade=await d.createComputePipelineAsync({layout:pl,compute:{module:m,entryPoint:'shade'}});
   const energy=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
-  const result=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
-  const stage=d.createBuffer({size:LIGHT_BYTES,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+  const result=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+  const stage=d.createBuffer({size:LIGHT_BYTES*(directionalRadianceCache?2:1),usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
   const params=d.createBuffer({size:84*4,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
   const group=d.createBindGroup({layout,entries:[params,f.fft,energy,result,f.geometryBuffer].map((buffer,binding)=>({binding,resource:{buffer}}))});
   let native=null;
@@ -3086,9 +3127,16 @@ async function initLightGPU(f){
     if(candidate&&candidate.format==='rgba8unorm'&&(candidate.usage&GPUTextureUsage.COPY_DST)&&candidate.width===LIGHT_N&&candidate.height===LIGHT_N*LIGHT_LAYERS)native=candidate;
    }catch(e){console.warn('Direct light atlas unavailable; retaining readback',e);}
   }
+  let directionalNative=null;
+  if(native&&directionalAtlas){
+   try{await renderer.initTexture(directionalAtlas);const candidate=renderer.backend.get(directionalAtlas)?.texture;
+    if(candidate&&candidate.format==='rgba8unorm'&&(candidate.usage&GPUTextureUsage.COPY_DST)&&candidate.width===LIGHT_N&&candidate.height===LIGHT_N*LIGHT_LAYERS)directionalNative=candidate;
+   }catch(e){console.warn('Directional cache native texture fallback',e);}
+   if(!directionalNative)native=null;
+  }
   // Coarse 96-wide mode requires padded rows for WebGPU buffer-to-texture copies.
   const padded=native&&LIGHT_COPY_ROW!==LIGHT_ROW_BYTES?d.createBuffer({size:LIGHT_COPY_BYTES,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.COPY_SRC}):null;
-  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,padded,directFrames:0};
+  lightGPU={owner:f,d,trace,shade,energy,result,stage,params,group,pending:false,last:-100,native,directionalNative,padded,directFrames:0};
  }catch(e){lightFault=String(e?.message||e);console.warn('3D light field fallback',e);}
  finally{lightStarting=false;}
 }
@@ -3114,7 +3162,7 @@ function dispatchLightGPU(f,t,cx,cz,width){
   // No mapping, CPU copy, or texture re-upload on the resident path.
   if(g.native){
    const current=renderer.backend.get(lightAtlas)?.texture;
-   if(current!==g.native){g.native=null;}
+   if(current!==g.native||(directionalAtlas&&renderer.backend.get(directionalAtlas)?.texture!==g.directionalNative)){g.native=null;}
   }
   if(g.native){
    let source=g.result;
@@ -3123,6 +3171,11 @@ function dispatchLightGPU(f,t,cx,cz,width){
     source=g.padded;
    }
    enc.copyBufferToTexture({buffer:source,bytesPerRow:LIGHT_COPY_ROW,rowsPerImage:LIGHT_N*LIGHT_LAYERS},{texture:g.native},{width:LIGHT_N,height:LIGHT_N*LIGHT_LAYERS,depthOrArrayLayers:1});
+   if(directionalAtlas&&g.directionalNative){
+    let cacheSource=g.result,offset=LIGHT_BYTES;
+    if(g.padded){for(let row=0;row<LIGHT_N*LIGHT_LAYERS;row++)enc.copyBufferToBuffer(g.result,LIGHT_BYTES+row*LIGHT_ROW_BYTES,g.padded,row*LIGHT_COPY_ROW,LIGHT_ROW_BYTES);cacheSource=g.padded;offset=0;}
+    enc.copyBufferToTexture({buffer:cacheSource,offset,bytesPerRow:LIGHT_COPY_ROW,rowsPerImage:LIGHT_N*LIGHT_LAYERS},{texture:g.directionalNative},{width:LIGHT_N,height:LIGHT_N*LIGHT_LAYERS,depthOrArrayLayers:1});
+   }
    d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
    const validation=d.popErrorScope();scoped=false;
    // Queue ordering makes the atlas and its world origin visible together.
@@ -3135,7 +3188,7 @@ function dispatchLightGPU(f,t,cx,cz,width){
    }).finally(()=>{g.pending=false;});
    return;
   }
-  enc.copyBufferToBuffer(g.result,0,g.stage,0,LIGHT_BYTES);d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
+  enc.copyBufferToBuffer(g.result,0,g.stage,0,LIGHT_BYTES*(directionalRadianceCache?2:1));d.queue.submit([enc.finish()]);g.pending=true;g.last=t;
   const validation=d.popErrorScope();scoped=false;
   Promise.allSettled([validation,g.stage.mapAsync(GPUMapMode.READ)]).then(results=>{
    if(results[1].status==='rejected')throw results[1].reason;
@@ -3143,7 +3196,8 @@ function dispatchLightGPU(f,t,cx,cz,width){
     if(results[0].status==='rejected')throw results[0].reason;
     if(results[0].value)throw results[0].value;
     if(lightGPU===g&&causticMode==='wave'){
-     lightPixels.set(new Uint8Array(g.stage.getMappedRange()));lightAtlas.needsUpdate=true;
+     const mapped=new Uint8Array(g.stage.getMappedRange());lightPixels.set(mapped.subarray(0,LIGHT_BYTES));lightAtlas.needsUpdate=true;
+     if(directionalAtlas){directionalPixels.set(mapped.subarray(LIGHT_BYTES));directionalAtlas.needsUpdate=true;}
      lightControls.value.set(cx,cz,width,1);lightFrames++;
     }
    }finally{g.stage.unmap();}
@@ -10358,7 +10412,17 @@ function buildVolumeMarch(composed,sceneDepth){
     const higher=order2.mul(phase2).add(order3.mul(phase3)).add(order4);
     const fill=(photonRadiance3D?field.radiance:field.diffuse).mul(float(.24).add(visibility.mul(.76))).mul(indirectScatterNode.clamp(0,1.5));
     const secondary=vec3(0).toVar();
-    if(directionalVolumePaths){
+    if(directionalVolumePaths&&field.directional){
+     // Evaluate cached azimuthal lobes at the camera ray direction instead of tracing per pixel.
+     const d=field.directional;
+     const wx=ray.x.mul(.5),wz=ray.z.mul(.5);
+     const incoming=d.r.mul(float(.5).add(wx)).add(d.g.mul(float(.5).sub(wx))).add(d.b.mul(float(.5).add(wz))).add(d.a.mul(float(.5).sub(wz))).mul(.5);
+     const pathLength=float(.65).add(localDepth.mul(.32)).min(3.5);
+     const segment=vec3(1).sub(sigma.mul(pathLength).negate().exp()).mul(albedo);
+     const cachedPhase=phase.mul(.35).add(.65);
+     const shadowFill=float(.25).add(visibility.mul(.75));
+     secondary.assign(segment.mul(incoming).mul(cachedPhase).mul(shadowFill).mul(albedo).mul(transport).mul(indirectScatterNode.clamp(0,1.5)).mul(vec3(.72,.96,1)).mul(.65).mul(volumePathQuality.greaterThan(0).select(float(1),float(0))));
+    }else if(directionalVolumePaths){
      // Deterministic directional quadrature of a second scattering event.
      // Trace toward incident radiance, with a bounded path and spectral extinction.
      // No frame-random jitter or temporal history: avoids ghosting and flashes.
@@ -10430,7 +10494,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.20.5 volumetric fallback: '+volumeMarchFault);
+ status('28.20.6 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -10862,4 +10926,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.20.5 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.20.6 -->

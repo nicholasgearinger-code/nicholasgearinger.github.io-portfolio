@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.25.0 Natural grouped waves and whitewater</title>
+<title>Rift Water Lab · WebGPU 28.26.0 Depth-aware breakers and turbulent foam</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.25.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.26.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,6 +368,7 @@ const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics'
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
 const depthSafeReconstruction=!new URLSearchParams(location.search).has('oldReconstruction');
+const naturalBreakers=!new URLSearchParams(location.search).has('oldBreakerDynamics');
 const naturalWaveWhitewater=!new URLSearchParams(location.search).has('oldWaveWhitewater');
 const responsiveCeiling=!new URLSearchParams(location.search).has('oldCeilingBudget');
 const physicalCeiling=!new URLSearchParams(location.search).has('oldPhysicalCeiling');
@@ -6909,7 +6910,7 @@ function evolveFoamTopology(age,cohesion,rupture,thickness,density,neighbors,str
  if(present<.015&&fresh<.005){out.age=out.cohesion=out.rupture=out.thickness=0;return out;}
  const a=clamp((age+dt*.16)*(1-fresh));
  const merge=clamp((neighbors-.12)*2.2)*(1-clamp(strain*.85));
- const tear=clamp(strain*.95+.48*a)*present;
+ const tear=clamp(strain*(naturalBreakers?1.25:.95)+.48*a)*present;
  const drain=a*(1-.75*clamp(density))*.40;
  out.age=a;
  out.cohesion=clamp((cohesion+dt*(merge*(1-cohesion)*1.6-tear*cohesion*1.3))*(1-fresh)+fresh*.92);
@@ -6955,7 +6956,7 @@ struct Input {old:vec4f,force:vec4f}
  if(present<.015&&fresh<.005){output[p]=vec4f(0.);return;}
  let a=clamp((v.old.x+dt*.16)*(1.-fresh),0.,1.);
  let merge=clamp((neighbors-.12)*2.2,0.,1.)*(1.-clamp(strain*.85,0.,1.));
- let tear=clamp(strain*.95+.48*a,0.,1.)*present;
+ let tear=clamp(strain*${naturalBreakers?'1.25':'.95'}+.48*a,0.,1.)*present;
  let drain=a*(1.-.75*clamp(density,0.,1.))*.40;
  let cohesion=clamp((v.old.y+dt*(merge*(1.-v.old.y)*1.6-tear*v.old.y*1.3))*(1.-fresh)+fresh*.92,0.,1.);
  let rupture=clamp((v.old.z+dt*(tear*(1.-v.old.z)*1.8-merge*v.old.z*.95))*(1.-fresh),0.,1.);
@@ -7586,21 +7587,22 @@ function crestFold(along,side,p,out){
  const smooth=v=>{v=Math.max(0,Math.min(1,v));return v*v*(3-2*v);};
  const phaseOffset=(.075*Math.sin(s*4.3+(p.shapePhase||0))+.035*Math.sin(s*8.1-(p.shapePhase||0)))*span;
  const localAge=Math.max(0,a+phaseOffset),rise=smooth(localAge/.30),fall=smooth((1-localAge)/.32);
+ const spill=naturalBreakers?(p.spill??0):0;
  const envelope=(1-u*u)**2*span*span*rise*fall;
  const root=-.16+.055*Math.sin(s*3.4+(p.shapePhase||0));
  const q=(u-root)/.34,bell=Math.exp(-q*q);
  const flight=Math.max(0,(localAge-.32)*p.life),speed=Math.sqrt(9.81*H);
- const travel=Math.min(H*1.9,speed*.72*flight);
+ const travel=Math.min(H*(1.9-.65*spill),speed*(.72-.24*spill)*flight);
  const tipHeight=H*.94+speed*.48*flight-4.905*flight*flight;
- const roll=smooth((localAge-.22)/.30);
+ const roll=smooth((localAge-.22+.08*spill)/(.30-.09*spill));
  // A narrow forward jet and a descending front face produce a Lagrangian overhang.
  // The rear shoulder remains connected to the base ocean, with zero displacement at the edges.
  const shoulder=H*(.18+.82*Math.exp(-((u+.36)**2)/.23));
  const front=smooth((u-root)/.47),drop=H*.38*front*roll;
  const jet=travel*bell+H*.88*roll*bell;
- const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*4):1;
+ const residual=p.hit?Math.exp(-Math.max(0,p.age-(p.impactAge??p.age))*(naturalBreakers?5.5:4)):1;
  const coastal=p.coastal?1:0;
- out.forward=jet*envelope*roll*(.75+.55*coastal)*residual;
+ out.forward=jet*envelope*roll*(.75+.55*coastal)*(1-.38*spill)*residual;
  out.up=Math.max(-H*.12,shoulder*(1-roll*.65*bell)+roll*Math.max(0,tipHeight)*bell-drop)*envelope*(.52+.40*coastal)*residual;
  return true;
 }
@@ -7651,9 +7653,9 @@ function crestFoamSource(x,z){
   const span=Math.max(0,1-(side/half)**2);
   const width=.62+.40*Math.max(0,(a-.55)/.45);
   const ridge=Math.exp(-(((along-lip)/width)**2));
-  const collapse=a>.65?Math.exp(-(((along-lip-.38)/.85)**2))*Math.min(1,(a-.65)*5):0;
+  const collapse=naturalBreakers?(p.hit?Math.exp(-Math.max(0,p.age-p.impactAge)*1.9)*Math.exp(-(((along-lip-.48)/(1.0+.4*(p.spill??0)))**2)):0):a>.65?Math.exp(-(((along-lip-.38)/.85)**2))*Math.min(1,(a-.65)*5):0;
   const irregular=.78+.15*Math.sin(side*3.7+p.shapePhase)+.07*Math.sin(side*8.3-p.shapePhase);
-  total+=crestFoamPhase(a)*span*span*irregular*(ridge*.95+collapse*.65)*Math.min(1,p.height);
+  total+=crestFoamPhase(a)*span*span*irregular*(ridge*(naturalBreakers?.72:.95)+collapse*(naturalBreakers?1.15:.65))*Math.min(1,p.height);
  }
  return Math.min(1.4,total*breakingIntensity*whitecapIntensity);
 }
@@ -8022,6 +8024,8 @@ function updatePlunges(dt,t){
   const observer=p.coastal&&walkMode&&player?player:boat;
   if(a>=1||Math.hypot(p.x-observer.position.x,p.z-observer.position.z)>(p.coastal?32:13)){plungePool.splice(i,1);continue;}
   const waterColumn=Math.max(.2,seabedDepth(p.x,p.z));
+  if(naturalBreakers){if(p.spill===undefined)p.spill=p.coastal?Math.max(0,Math.min(1,(.85-waterColumn)/.65)):.12;
+   if(p.hit)p.speed*=Math.exp(-dt*(.8+.8*p.spill));}
   const travelSpeed=Math.min(p.speed,Math.sqrt(9.81*waterColumn));
   p.x+=p.fx*travelSpeed*dt;p.z+=p.fz*travelSpeed*dt;
   if(!p.coastal&&waterColumn<.28){plungePool.splice(i,1);continue;}
@@ -8030,7 +8034,7 @@ function updatePlunges(dt,t){
   // Approximate collapse impulse; a reconstructed liquid surface is needed for exact contact.
   const flight=Math.max(0,p.age-.32*p.life);
   const tipHeight=p.height*.94+Math.sqrt(9.81*p.height)*.48*flight-4.905*flight*flight;
-  if(!p.hit&&a>.36&&(tipHeight<=.06||a>.83)){
+  if(!p.hit&&a>.36&&(tipHeight<=.06||a>(naturalBreakers?.83-.19*(p.spill??0):.83))){
    p.hit=true;p.impactAge=p.age;plungeImpacts++;
    for(let k=-1;k<=1;k++){
     const side=k*p.width*.22,root=-.16*Math.max(1.25,p.height*1.8);
@@ -8040,7 +8044,7 @@ function updatePlunges(dt,t){
     if(!p.coastal&&seabedDepth(x,z)<.18)continue;
     if(p.coastal&&shoreHydro){const c=Math.max(0,Math.min(SHORE_COLUMNS-1,Math.round((x+65)/130*(SHORE_COLUMNS-1)))),j=Math.max(0,Math.min(SHORE_CELLS-1,Math.floor((z-islandCoastZ(x)-SHORE_INNER)/SHORE_DZ)));const k=c*SHORE_CELLS+j;if(!shoreHydro.solid[k]){for(let dj=-2;dj<=2;dj++){const jj=j+dj;if(jj<0||jj>=SHORE_CELLS)continue;const id=c*SHORE_CELLS+jj;if(shoreHydro.solid[id]||shoreHydro.h[id]<.003)continue;const w=Math.exp(-dj*dj*.55);shoreHydro.breaker[id]=Math.min(1,shoreHydro.breaker[id]+.8*w);shoreHydro.air[id]=Math.min(1,shoreHydro.air[id]+.65*w);shoreHydro.q[id]-=Math.min(.30,shoreHydro.h[id]*p.speed*.24)*w;}}}
     const impactSpeed=Math.max(0,9.81*flight-Math.sqrt(9.81*p.height)*.48);
-    const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed),age:0,fx:p.fx,fz:p.fz,plunge:true};
+    const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed+(naturalBreakers?.12*(p.spill??0)*p.height:0)),age:0,fx:p.fx,fz:p.fz,plunge:true};
     entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);for(let n=0;n<4;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
    }
    while(entryEvents.length>12)entryEvents.shift();while(entryAirQueue.length>12)entryAirQueue.shift();
@@ -9104,6 +9108,7 @@ function updateAP(dt,t){
  }catch(e){apFault=String(e?.message||e);clearAP();console.warn('FLIP/APIC fallback',e);}
 }
 
+const breakerTransportScratch={},breakerVortexScratch={};
 function advanceBreakingFoam(dt,t){
  if(breakingMode!=='advanced'||breakingIntensity<.01){
   breakingFoam.length=0;return;
@@ -9114,8 +9119,11 @@ function advanceBreakingFoam(dt,t){
   breakerCurl(f.x,f.z,t,breakerFlowScratch);
   const energy=Math.max(0,1-f.age/f.life)*(.45+.65*f.strength);
   const blend=1-Math.exp(-dt*2.4);
-  f.vx+=(f.baseVX+breakerFlowScratch.x*energy*.85-f.vx)*blend;
-  f.vz+=(f.baseVZ+breakerFlowScratch.z*energy*.85-f.vz)*blend;
+  if(naturalBreakers){sharedFoamFlow(f.x,f.z,t,breakerTransportScratch);evaluateVortices(f.x,f.z,breakerVortexScratch);
+   f.vx+=(breakerTransportScratch.x+breakerVortexScratch.x*.6+f.baseVX*.25*energy-f.vx)*blend;
+   f.vz+=(breakerTransportScratch.z+breakerVortexScratch.z*.6+f.baseVZ*.25*energy-f.vz)*blend;
+  }else{f.vx+=(f.baseVX+breakerFlowScratch.x*energy*.85-f.vx)*blend;
+  f.vz+=(f.baseVZ+breakerFlowScratch.z*energy*.85-f.vz)*blend;}
   f.x+=f.vx*dt;f.z+=f.vz*dt;
   if(f.age>f.life||!boat||
     Math.hypot(f.x-boat.position.x,f.z-boat.position.z)>24)
@@ -10826,7 +10834,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.25.0 volumetric fallback: '+volumeMarchFault);
+ status('28.26.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11261,4 +11269,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.25.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.26.0 -->

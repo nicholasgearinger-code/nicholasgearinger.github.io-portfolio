@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.5 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.6 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.5</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.6</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,7 +368,7 @@ const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has(
 let liveOpticsFault='';
 const opticsDebugMode=new URLSearchParams(location.search).get('opticsDebug')||'normal';
 const hideOpticsOverlays=new URLSearchParams(location.search).has('hideOpticsOverlays');
-let sharedSurfaceSigma=null,liveMicroControls=null;
+let sharedSurfaceSigma=null,liveMicroControls=null,liveCurrentOffset=null;
 const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics');
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
@@ -465,6 +465,7 @@ function updateColorProbe(t){
   if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
   if(sharedSurfaceSigma)sharedSurfaceSigma.value.set(...sharedTransportSigma());
   if(liveMicroControls)liveMicroControls.value.set(t,waveHeight*windRipples,surfaceGlitter);
+  if(liveCurrentOffset)liveCurrentOffset.value.set(surfaceCurrent.offsetX,surfaceCurrent.offsetZ);
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
   const shadowAuto=renderer.shadowMap?.autoUpdate;
@@ -520,6 +521,7 @@ function updateColorProbe(t){
       if(liveMicroEnabled&&oceanTSL.cameraViewMatrix&&oceanTSL.normalWorld){
        const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
        liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
+       liveCurrentOffset=uniform(new THREE.Vector2(surfaceCurrent.offsetX,surfaceCurrent.offsetZ));
        const base=geometryOpticalNormal(normalWorld),view=cameraPosition.sub(positionWorld).normalize();
        const footprint=positionView.length().mul(.0018).div(base.dot(view).abs().add(.28));
        let sx=float(0),sz=float(0);
@@ -539,7 +541,7 @@ function updateColorProbe(t){
        const advectX=gustA.mul(.025).add(gustB.mul(.012));
        const advectZ=gustB.mul(.025).sub(gustA.mul(.008));
        for(const w of opticalMicroRipples){
-        const phase0=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
+        const phase0=positionWorld.x.sub(liveCurrentOffset.x).mul(w.kx).add(positionWorld.z.sub(liveCurrentOffset.y).mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
         const phase=dynamicCapillaries?phase0.add(advectX.mul(w.kx)).add(advectZ.mul(w.kz)):phase0;
         const gust=dynamicCapillaries?capillaryActivity:positionWorld.x.mul(.32).add(positionWorld.z.mul(.17)).sub(liveMicroControls.x.mul(.44)).sin().mul(.18).add(.82);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
@@ -5408,6 +5410,28 @@ const waveComponents=[
 // Point sampling inverts the horizontal warp approximately, keeping the
 // boat's four buoyancy probes aligned with the rendered surface.
 const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
+const surfaceCurrentsEnabled=!new URLSearchParams(location.search).has('noSurfaceCurrents');
+const surfaceCurrent={x:0,z:0,offsetX:0,offsetZ:0};
+const currentFlowScratch={},currentHullScratch={};
+function advanceSurfaceCurrent(dt){
+ if(!surfaceCurrentsEnabled)return;
+ const spectral=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
+ const weight=1-(spectral?fftMix*(waveEngine==='fft'?.80:.30):0);
+ let x=0,z=0;
+ // Surface Stokes drift of each resolved deep-water component: omega*k*a^2.
+ for(const w of waveComponents){const a=waveHeight*w.amplitude*weight*(w.dirX<-.48?crossingSwell:1),u=w.omega*Math.hypot(w.kx,w.kz)*a*a;x+=w.dirX*u;z+=w.dirZ*u;}
+ // Two-band spectral moment approximation using the JONSWAP peak periods.
+ if(spectral){const variance=(gpuFFT.rms*fftEnergy*waveHeight*fftMix)**2;for(const [p,share,angle] of [[5.8,.72,.18],[4.3,.28,1.12]]){const w=2*Math.PI/p,u=2*variance*share*w*w*w/9.81;x+=Math.sin(angle)*u;z+=Math.cos(angle)*u;}}
+ const wind=.065*Math.max(0,Math.min(2,windRipples));x+=wind*.82;z+=wind*.57;
+ const gain=Math.min(1,.65/Math.max(.0001,Math.hypot(x,z))),blend=1-Math.exp(-dt*1.5);
+ surfaceCurrent.x+=(x*gain-surfaceCurrent.x)*blend;surfaceCurrent.z+=(z*gain-surfaceCurrent.z)*blend;
+ surfaceCurrent.offsetX+=surfaceCurrent.x*dt;surfaceCurrent.offsetZ+=surfaceCurrent.z*dt;
+}
+function sampleSurfaceCurrent(x,z,depth,out){
+ if(!surfaceCurrentsEnabled){out.x=out.z=0;return out;}
+ const shore=shorelineWaveFactor(x,z),fade=shore*shore*Math.exp(-.35*Math.max(0,depth));
+ out.x=surfaceCurrent.x*fade;out.z=surfaceCurrent.z*fade;return out;
+}
 const fftMotionScratch={},fftHullMotionScratch={};
 const fftJacobianEnabled=!new URLSearchParams(location.search).has('legacyJacobian');
 const secondOrderEnabled=!new URLSearchParams(location.search).has('linearWaves');
@@ -7002,7 +7026,7 @@ function sharedFoamFlow(x,z,t,out){
  const coastal=sampleShoreBore(x,z,coastalFlowSample);
  if(coastal.weight>.15){out.x=coastal.vx;out.z=coastal.vz;return out;}
  if(flowReady){out.x=flowSample(flowU,x,z);out.z=flowSample(flowV,x,z);}
- else{breakerCurl(x,z,t,out);out.x*=.5;out.z*=.5;}
+ else{breakerCurl(x,z,t,out);out.x*=.5;out.z*=.5;if(surfaceCurrentsEnabled){const c=sampleSurfaceCurrent(x,z,0,currentFlowScratch);out.x+=c.x;out.z+=c.z;}}
  return out;
 }
 // Persistent finite-core vortex pairs. Centers remain world anchored.
@@ -7150,8 +7174,9 @@ function advanceFoamMomentum(step,t){
   const spread=Math.tanh(side*3)*shoulder*.7;
   const relax=Math.min(1,step*1.2);
   evaluateVortices(x,z,vortexScratch);
-  let targetU=wave.dirX*.48+flowForceScratch.x*.65-fx*jet*.85+fz*spread+vortexScratch.x*1.5;
-  let targetV=wave.dirZ*.48+flowForceScratch.z*.65-fz*jet*.85-fx*spread+vortexScratch.z*1.5;
+  const current=sampleSurfaceCurrent(x,z,0,currentFlowScratch);
+  let targetU=(surfaceCurrentsEnabled?current.x:wave.dirX*.48)+flowForceScratch.x*.65-fx*jet*.85+fz*spread+vortexScratch.x*1.5;
+  let targetV=(surfaceCurrentsEnabled?current.z:wave.dirZ*.48)+flowForceScratch.z*.65-fz*jet*.85-fx*spread+vortexScratch.z*1.5;
   // Approximate cylinder flow outside the contact boundary; use a
   // bounded correction rather than injecting a radial foam ring.
   for(const o of activeObjectFoam){
@@ -10670,8 +10695,9 @@ function stepBoat(dt,t){
      const q=beta*(F*F-gpuFFT.rms*gpuFFT.rms*surfaceGain*surfaceGain+linearHullHeight*F),denom=1+Math.abs(q)/boundWaveCap;
      orbitalY+=beta*((2*F+linearHullHeight)*spectralV+F*orbitalY)/(denom*denom);}
     orbitalY+=spectralV;}
-   const ux=orbitalX*(ok?.35:1)+(ok?hullFlowSample.x*.65:0)+breaker.x*.65;
-   const uz=orbitalZ*(ok?.35:1)+(ok?hullFlowSample.z*.65:0)+breaker.z*.65;
+   const current=sampleSurfaceCurrent(x,z,depth,currentHullScratch);
+   const ux=orbitalX*(ok?.35:1)+(ok?hullFlowSample.x*.65:0)+breaker.x*.65+current.x*(ok?.35:1);
+   const uz=orbitalZ*(ok?.35:1)+(ok?hullFlowSample.z*.65:0)+breaker.z*.65+current.z*(ok?.35:1);
    const uy=orbitalY*.75+(ok?hullFlowSample.y*.25:0)+(wakeSolver?.sampleVelocity(x,z)||0)*.15+breaker.y*.65;
    // Resolve angular velocity and buoyancy torque in the heading-local frame.
    const localX=rx*ox+rz*oz,localZ=-(fx*ox+fz*oz);
@@ -11565,7 +11591,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.5 volumetric fallback: '+volumeMarchFault);
+ status('28.47.6 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11780,6 +11806,7 @@ async function init3D(forceWebGL=false){
   clockDelta=dt;
   if(!paused){
    time+=dt;clockTime=time;
+   advanceSurfaceCurrent(dt);
    gpuFFT?.advanceDisplay?.(time);
    const targetFFT=waveEngine!=='analytic'&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms)?1:0;
    fftMix+=(targetFFT-fftMix)*Math.min(1,dt*1.75);
@@ -12005,4 +12032,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.5 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.6 -->

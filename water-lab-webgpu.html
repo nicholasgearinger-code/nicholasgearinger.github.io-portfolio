@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.4 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.5 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -516,19 +516,35 @@ function updateColorProbe(t){
       // World-space phases and a distance/angle footprint keep ripples stationary and band-limited.
       let opticalNormal=normalView;
       let opticalWorldNormal=oceanTSL.normalWorld;
-      let unresolvedSlope=float(0);
+      let unresolvedSlope=float(0),capillaryActivity=float(1);
       if(liveMicroEnabled&&oceanTSL.cameraViewMatrix&&oceanTSL.normalWorld){
        const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
        liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
        const base=geometryOpticalNormal(normalWorld),view=cameraPosition.sub(positionWorld).normalize();
        const footprint=positionView.length().mul(.0018).div(base.dot(view).abs().add(.28));
        let sx=float(0),sz=float(0);
+       const dynamicCapillaries=!new URLSearchParams(location.search).has('staticCapillaries');
+       const wx=positionWorld.x,wz=positionWorld.z,wt=liveMicroControls.x;
+       const gustA=wx.mul(.21).add(wz.mul(.13)).sub(wt.mul(.37)).sin();
+       const gustB=wx.mul(-.09).add(wz.mul(.27)).sub(wt.mul(.23)).sin();
+       const windPatch=gustA.mul(.27).add(gustB.mul(.18)).add(.85).clamp(.40,1.30);
+       // Local curvature is a compression proxy, not an additional fluid solver.
+       const bend=geometryCurvature().clamp(-.8,.8);
+       const compression=bend.negate().mul(.55).add(1).clamp(.65,1.45);
+       const tilt=float(1).sub(base.y.abs().clamp(0,1));
+       const film=oceanTSL.attribute('interfaceColumn','vec2').y.clamp(0,.82);
+       const clean=float(1).sub(smoothstep(.08,.65,film).mul(.82));
+       if(dynamicCapillaries)capillaryActivity=windPatch.mul(compression).mul(tilt.mul(.55).add(.88)).mul(clean).clamp(.15,1.65);
+       // Bounded traveling phase modulation avoids cumulative phase jumps.
+       const advectX=gustA.mul(.025).add(gustB.mul(.012));
+       const advectZ=gustB.mul(.025).sub(gustA.mul(.008));
        for(const w of opticalMicroRipples){
-        const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
-        const gust=positionWorld.x.mul(.32).add(positionWorld.z.mul(.17)).sub(liveMicroControls.x.mul(.44)).sin().mul(.18).add(.82);
+        const phase0=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
+        const phase=dynamicCapillaries?phase0.add(advectX.mul(w.kx)).add(advectZ.mul(w.kz)):phase0;
+        const gust=dynamicCapillaries?capillaryActivity:positionWorld.x.mul(.32).add(positionWorld.z.mul(.17)).sub(liveMicroControls.x.mul(.44)).sin().mul(.18).add(.82);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
         const slope=phase.cos().mul(w.amplitude*(offshoreDetail?3.2:naturalSurfaceOptics?1:depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band).mul(gust);
-        unresolvedSlope=unresolvedSlope.add(float(1).sub(band.mul(band)).mul(.5*(w.amplitude*Math.hypot(w.kx,w.kz))**2).mul(liveMicroControls.y.pow(2)));
+        unresolvedSlope=unresolvedSlope.add(float(1).sub(band.mul(band)).mul(.5*(w.amplitude*Math.hypot(w.kx,w.kz))**2).mul(liveMicroControls.y.pow(2)).mul(dynamicCapillaries?gust.mul(gust):float(1)));
         sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
        }
        opticalWorldNormal=base.add(vec3(sx,0,sz)).normalize();
@@ -729,7 +745,7 @@ function updateColorProbe(t){
         // Bounded GGX microfacet lobe with Smith visibility and dielectric Fresnel.
         const N=opticalWorldNormal.normalize(),L=vec3(16,35,8).normalize();
         const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
-        const rough=float(.115).add(soft(12,85,positionView.length()).mul(.065));
+        const rough=float(.115).add(soft(12,85,positionView.length()).mul(.065)).add(capillaryActivity.sub(1).mul(.025)).clamp(.085,.22);
         const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
         let D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
         if(scaleAwareOptics){
@@ -11549,7 +11565,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.4 volumetric fallback: '+volumeMarchFault);
+ status('28.47.5 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11989,4 +12005,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.5 -->

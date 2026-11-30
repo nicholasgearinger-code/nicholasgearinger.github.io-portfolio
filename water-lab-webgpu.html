@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.4 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.5 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -542,23 +542,29 @@ function updateColorProbe(t){
       const ct=float(1).sub(float(eta*eta).mul(float(1).sub(ci.mul(ci)))).max(0).sqrt();
       const bent=eyeRay.mul(eta).add(orientedNormal.mul(ci.mul(eta).sub(ct))).normalize();
       const rayDelta=bent.xy.div(bent.z.abs().max(.2)).sub(eyeRay.xy.div(eyeRay.z.abs().max(.2)));
-      const rayOffset=vec2(rayDelta.x,rayDelta.y.negate()).mul(path.div(path.add(surfaceZ)).mul(.34)).clamp(-.045,.045);
+      const rayOffset=vec2(rayDelta.x,rayDelta.y.negate()).mul(path.div(path.add(surfaceZ)).mul(.24)).clamp(-.030,.030);
       const offset=unifiedOpticalComposite?rayOffset:opticalNormal.xy.mul(frontFacing.select(float(1),float(-1))).mul(path.div(path.add(2))).mul(.012);
       const candidate=screen.add(offset).clamp(.003,.997);
       const displacedRaw=texture(colorProbeTarget.depthTexture,candidate).r;
       const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
       const accepted=displacedZ.greaterThan(surfaceZ.add(.04)).and(displacedZ.sub(sceneZ).abs().lessThan(path.mul(.35).add(.25)));
       const soft=oceanTSL.smoothstep;
-      const depthTolerance=path.mul(.35).add(.25);
-      const confidence=soft(.025,.16,displacedZ.sub(surfaceZ)).mul(float(1).sub(soft(depthTolerance.mul(.45),depthTolerance,displacedZ.sub(sceneZ).abs())));
+      const depthTolerance=path.mul(.18).add(.16);
+      const confidence=soft(.035,.22,displacedZ.sub(surfaceZ)).mul(float(1).sub(soft(depthTolerance.mul(.25),depthTolerance,displacedZ.sub(sceneZ).abs())));
+      // Reject screen-edge samples gradually instead of stretching the clamped capture.
+      const sampleEdge=candidate.min(float(1).sub(candidate));
+      const edgeConfidence=soft(.004,.035,sampleEdge.x.min(sampleEdge.y));
       // Fade displaced color samples, not their coordinates: interpolated UVs can
       // cross a foreground edge that was never depth-tested.
       const distanceFade=float(1).sub(soft(12,60,positionView.length()));
-      const grazingFade=soft(.07,.27,cosine);
-      const safeWeight=confidence.mul(distanceFade).mul(grazingFade);
+      const grazingFade=soft(.12,.48,cosine);
+      const safeWeight=confidence.mul(distanceFade).mul(grazingFade).mul(edgeConfidence);
       const refractedUV=depthSafeReconstruction?candidate:refinedLiveRadiance?screen.add(candidate.sub(screen).mul(confidence)):accepted.select(candidate,screen);
       const refractedZ=depthSafeReconstruction?sceneZ.add(displacedZ.sub(sceneZ).mul(safeWeight)):refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
-      const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(unifiedOpticalComposite?float(1).div(bent.z.abs().max(.15)):rayScale).min(80);
+      // Apply refraction path correction progressively with the same sample confidence.
+      const bentScale=float(1).div(bent.z.abs().max(.15));
+      const stableScale=rayScale.mul(float(1).sub(safeWeight)).add(bentScale.mul(safeWeight));
+      const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(unifiedOpticalComposite?stableScale:rayScale).min(80);
       const lagoonColumn=oceanTSL.attribute('interfaceColumn','vec2');
       const lagoonShallow=float(1).sub(soft(.12,2.5,lagoonColumn.x.max(0))).mul(soft(-.75,0,lagoonColumn.x));
       // Selective absorption through the actual captured ray, not a surface tint.
@@ -11456,7 +11462,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.4 volumetric fallback: '+volumeMarchFault);
+ status('28.46.5 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11895,4 +11901,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.5 -->

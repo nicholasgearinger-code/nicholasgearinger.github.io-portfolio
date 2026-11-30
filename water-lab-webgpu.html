@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.0 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.1 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -556,14 +556,9 @@ function updateColorProbe(t){
       const refractedZ=depthSafeReconstruction?sceneZ.add(displacedZ.sub(sceneZ).mul(safeWeight)):refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
       const opticalPath=refractedZ.sub(surfaceZ).max(0).mul(unifiedOpticalComposite?float(1).div(bent.z.abs().max(.15)):rayScale).min(80);
       const lagoonColumn=oceanTSL.attribute('interfaceColumn','vec2');
-      // Recover valid depth from interpolated CPU samples without mixing in the -1 sentinel.
-      const depthWeight=oceanTSL.attribute('interfaceDepthWeight','float').clamp(0,1);
-      const localDepth=lagoonColumn.x.add(1).div(depthWeight.max(.0001)).sub(1).max(0);
-      const localBlend=soft(.08,.92,depthWeight);
-      const capturedDepth=opticalPath.mul(ct).max(0);
-      const tropicalDepth=capturedDepth.mul(float(1).sub(localBlend)).add(localDepth.mul(localBlend));
-      const lagoonShallow=float(1).sub(soft(.12,2.5,tropicalDepth));
-      const contactSupport=localBlend.mul(float(1).sub(soft(.08,.35,localDepth)));
+      const lagoonShallow=lagoonColumn.x.greaterThanEqual(0).select(float(1).sub(soft(.12,2.5,lagoonColumn.x)),float(0));
+      // Selective absorption through the actual captured ray, not a surface tint.
+      const tropicalDepth=lagoonColumn.x.greaterThanEqual(0).select(lagoonColumn.x,opticalPath.mul(.55));
       const tropicalWeight=soft(.025,.35,tropicalDepth).mul(float(1).sub(soft(3,12,tropicalDepth)));
       const tropicalSigma=vec3(.42,.065,.035);
       const sigma=sharedSurfaceSigma.mul(float(1).sub(tropicalWeight)).add(tropicalSigma.mul(tropicalWeight));
@@ -732,17 +727,17 @@ function updateColorProbe(t){
        }
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar).mul(waveVisibility));
       }
-      const coverage=unifiedOpticalComposite?soft(-.06,.12,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
+      const coverage=unifiedOpticalComposite?soft(-.025,.045,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
       // The final millimetres of runup reveal the damp sand instead of reflecting an opaque sky veil.
       const contactFade=soft(.003,.055,tropicalDepth);
       // Preserve dielectric reflection in the thin-film composite. Use a resolved
       // macro-angle gate as well as facet Fresnel to prevent grazing caustic leakage.
       const filmView=soft(.08,.52,macroView).mul(float(1).sub(fresnel));
-      const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage.mul(.65))).mul(filmView).mul(contactSupport);
+      const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage.mul(.65))).mul(filmView);
       opticalColor=opticalColor.mul(float(1).sub(clearFilm)).add(captured.mul(clearFilm));
       // Fade the entire composite (including foam and specular) to the exact
       // unrefracted scene sample before the mesh intersects the beach.
-      const contactCoverage=float(1).sub(contactSupport.mul(float(1).sub(soft(.002,.045,localDepth))));
+      const contactCoverage=soft(.002,.045,tropicalDepth);
       opticalColor=captured.mul(float(1).sub(contactCoverage)).add(opticalColor.mul(contactCoverage));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
       refractionProbeMaterial.depthWrite=true;
@@ -5264,7 +5259,6 @@ function makeSurface(){
  const film=new Float32Array(nearBase.length/3);film.fill(1);nearGeometry.setAttribute('shoreFilmOpacity',new THREE.BufferAttribute(film,1).setUsage(THREE.DynamicDrawUsage));
  const interfaceColumn=new Float32Array(nearBase.length/3*2);for(let i=0;i<interfaceColumn.length;i+=2)interfaceColumn[i]=-1;
  nearGeometry.setAttribute('interfaceColumn',new THREE.BufferAttribute(interfaceColumn,2).setUsage(THREE.DynamicDrawUsage));
- nearGeometry.setAttribute('interfaceDepthWeight',new THREE.BufferAttribute(new Float32Array(interfaceColumn.length/2),1).setUsage(THREE.DynamicDrawUsage));
  nearGeometry.setAttribute('shoreFoamFlow',new THREE.BufferAttribute(new Float32Array(interfaceColumn.length),2).setUsage(THREE.DynamicDrawUsage));
  if(!surfaceNormalMap)surfaceNormalMap=createWaveNormalMap();
  if(!surfaceFineNormalMap)surfaceFineNormalMap=createWaveNormalMap(true);
@@ -10012,7 +10006,6 @@ function animateWaves(t){
  const nearNormals=nearGeometry.attributes.normal.array;
  const filmAttribute=nearGeometry.attributes.shoreFilmOpacity,film=filmAttribute?.array;
  const interfaceAttribute=nearGeometry.attributes.interfaceColumn,interfaceData=interfaceAttribute?.array;
- const interfaceWeightAttribute=nearGeometry.attributes.interfaceDepthWeight,interfaceWeightData=interfaceWeightAttribute?.array;
  const foamFlowAttribute=nearGeometry.attributes.shoreFoamFlow,foamFlowData=foamFlowAttribute?.array;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
@@ -10033,7 +10026,6 @@ function animateWaves(t){
   const x=px+cx,z=pz+cz;
   if(film)film[i/3]=1;
   if(interfaceData){interfaceData[i/3*2]=-1;interfaceData[i/3*2+1]=0;}
-  if(interfaceWeightData)interfaceWeightData[i/3]=0;
   if(foamFlowData){foamFlowData[i/3*2]=0;foamFlowData[i/3*2+1]=0;}
   if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
   if(meshData.gpuTintReady)meshData.gpuTintReady[i/3]=0;
@@ -10093,7 +10085,6 @@ function animateWaves(t){
    const rawLocalDepth=beach?swashFilmDepth:d+(bore.depth-d)*opticalBlend;
    const edgeSoft=Math.max(0,Math.min(1,(rawLocalDepth-.0015)/.010));
    const localDepth=beach?rawLocalDepth*edgeSoft:rawLocalDepth;
-   if(interfaceWeightData)interfaceWeightData[i/3]=1;
    if(interfaceData){const thin=Math.max(0,1-localDepth/.18),velocity=Math.min(1,Math.hypot(bore.vx,bore.vz)/.65),activeFront=Math.max(advance,velocity*.75);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.20+.58*thin*(.30+.70*activeFront))+bore.roller*.42+bore.air*.12)*bore.weight*foamStrength*(1-.55*retreat));}
    if(foamFlowData){foamFlowData[i/3*2]=Math.max(-2,Math.min(2,bore.vx));foamFlowData[i/3*2+1]=Math.max(-2,Math.min(2,bore.vz));}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
@@ -10213,7 +10204,6 @@ function animateWaves(t){
  nearGeometry.attributes.color.needsUpdate=true;
  if(filmAttribute)filmAttribute.needsUpdate=true;
  if(interfaceData)interfaceAttribute.needsUpdate=true;
- if(interfaceWeightAttribute)interfaceWeightAttribute.needsUpdate=true;
  if(foamFlowAttribute)foamFlowAttribute.needsUpdate=true;
  nearGeometry.attributes.normal.needsUpdate=true;
 }
@@ -11441,7 +11431,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.0 volumetric fallback: '+volumeMarchFault);
+ status('28.46.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11878,4 +11868,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.1 -->

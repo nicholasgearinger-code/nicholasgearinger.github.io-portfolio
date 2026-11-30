@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.7 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.8 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.8</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -701,8 +701,7 @@ function updateColorProbe(t){
       liveWhitecapControls=oceanTSL.uniform(new THREE.Vector2(breakingMode==='off'?0:Math.min(2,whitecapIntensity*foamStrength*breakingIntensity),Math.max(.15,waveHeight)));
       const crestHeight=oceanTSL.positionWorld.y.div(liveWhitecapControls.y.max(.15));
       const crestSlope=float(1).sub(macroNormal.y.abs());
-      const compression=oceanTSL.attribute('offshoreWhitecapRisk','float').clamp(0,1);
-      const crestBand=soft(.16,.48,crestHeight).mul(soft(.025,.20,compression).mul(.75).add(soft(.002,.045,crestSlope).mul(.25)));
+      const crestBand=soft(.28,.65,crestHeight).mul(soft(.012,.075,crestSlope)).mul(float(1).sub(soft(.12,.30,crestSlope)));
       const offshoreCap=crestBand.mul(liveWhitecapControls.x).mul(float(1).sub(soft(-.8,-.1,lagoonColumn.x))).clamp(0,.82);
       const foamMass=lagoonColumn.y.clamp(0,.82);
       const foamPos=oceanTSL.positionWorld.xz;
@@ -742,8 +741,8 @@ function updateColorProbe(t){
        const backscatter=vec3(.90,.97,1).mul(forward).mul(density).mul(.045);
        foamColor=shadedBody.add(diffuse).add(rim).add(backscatter).clamp(0,1);
       }
-      const capPattern=foamDetailAlpha?texture(foamDetailAlpha,foamPos.mul(.038).sub(drift)).g:float(.65);
-      const capCoverage=soft(.065,.34,offshoreCap).mul(soft(.24,.68,capPattern).mul(.75).add(.25)).mul(bubbleFilm.mul(.48).add(.52)).mul(.88);
+      const capPattern=foamDetailAlpha?texture(foamDetailAlpha,foamPos.mul(.031).sub(drift)).g:float(.65);
+      const capCoverage=soft(.23,.69,offshoreCap).mul(soft(.43,.76,capPattern)).mul(soft(.30,.74,bubbleFilm).mul(.65).add(.25)).mul(.76);
       const softenedFoamCoverage=foamCoverage.mul(.84).add(foamCoverage.mul(foamCoverage).mul(.16)).max(capCoverage).clamp(0,.92);
       opticalColor=opticalColor.mul(float(1).sub(softenedFoamCoverage)).add(foamColor.mul(softenedFoamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
@@ -5376,7 +5375,6 @@ function makeSurface(){
  const interfaceColumn=new Float32Array(nearBase.length/3*2);for(let i=0;i<interfaceColumn.length;i+=2)interfaceColumn[i]=-1;
  nearGeometry.setAttribute('interfaceColumn',new THREE.BufferAttribute(interfaceColumn,2).setUsage(THREE.DynamicDrawUsage));
  nearGeometry.setAttribute('shoreFoamFlow',new THREE.BufferAttribute(new Float32Array(interfaceColumn.length),2).setUsage(THREE.DynamicDrawUsage));
- nearGeometry.setAttribute('offshoreWhitecapRisk',new THREE.BufferAttribute(new Float32Array(nearBase.length/3),1).setUsage(THREE.DynamicDrawUsage));
  if(!surfaceNormalMap)surfaceNormalMap=createWaveNormalMap();
  if(!surfaceFineNormalMap)surfaceFineNormalMap=createWaveNormalMap(true);
  if(!thicknessTexture)createThicknessMap();
@@ -7533,8 +7531,8 @@ function advanceFoamDensity(dt,t){
   const returnedAir=coupledBreakerOcean&&breakerReturnPackets.length?sampleBreakerReturns(x,z,t,breakerReturnSample).air:0;
   const breaker=naturalWaveWhitewater?Math.max(0,Math.min(1,(Math.max(steep*.72,compression)-.24)/.76))*crest:crest;
   const collapseBoost=turbulentWhitewaterEnabled&&w.shoreDistance>65?Math.min(.65,crestSource*.65+returnedAir*.8):0;
-  const spillingCap=0;
-  const waveAir=spillingCap+collapseBoost+(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*Math.min(.85,whitecapIntensity)*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*Math.min(.85,whitecapIntensity)*breakingIntensity:0)+returnedAir;
+  const spillingCap=offshoreDetail&&w.shoreDistance>65?Math.max(0,Math.min(1,(w.breakRisk-.035)/.22))*Math.max(0,Math.min(1,(w.height-.10)/.40))*(.35+.65*band)*whitecapIntensity*breakingIntensity*.24:0;
+  const waveAir=spillingCap+collapseBoost+(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*whitecapIntensity*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*whitecapIntensity*breakingIntensity:0)+returnedAir;
   const dx=x-boat.position.x,dz=z-boat.position.z,along=dx*fx+dz*fz,side=dx*fz-dz*fx;
   const stern=Math.exp(-((along+2.25)*(along+2.25)*.30+side*side*.85));
   const hull=Math.exp(-along*along*.30-Math.pow(Math.abs(side)-.70,2)*4.2);
@@ -7900,10 +7898,10 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const fineCells=texture(foamDetailAlpha,materialUV.mul(3.73).add(vec2(.17,.39))).g;
    const microCells=cells.mul(.66).add(fineCells.mul(.34));
    const organic=texture(foamOrganicAtlas,vec2(mx,mz).div(32));
-   const threshold=b.b.mul(.35).add(b.r.mul(.105)).add(b.g.mul(.16)).sub(b.a.mul(.24)).sub(thickness.mul(.14)).add(.25);
-   const repair=b.a.mul(.55).add(fresh.mul(.55)).clamp(0,1);
+   const threshold=b.b.mul(.40).add(b.r.mul(.105)).add(b.g.mul(.18)).sub(b.a.mul(.18)).sub(thickness.mul(.09)).add(.31);
+   const repair=b.a.mul(.35).add(fresh.mul(.48)).clamp(0,.72);
    const holes=organic.r.mul(.65).add(organic.g.mul(.35)).sub(threshold).mul(5).add(.5).clamp(0,1);
-   const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(microCells).clamp(.025,1);
+   const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.65).add(packed.max(thickness).mul(.35))).mul(microCells).clamp(.012,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(smoothstep(.42,.85,packed)));
    const opticalGas=unifiedWhitewaterSurface?gas.mul(.6).add(subsurface.mul(1.25)).add(entrainment.mul(.45)):gas;
    const radius=float(.94).sub(fresh.mul(.24)).sub(shear.mul(.13)).add(thickness.mul(.18)).clamp(.55,1.2);
@@ -7917,9 +7915,9 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const diffuseLight=float(1).sub(directLight).mul(.45).add(.33);
    const internalLight=directLight.mul(.67).add(diffuseLight).clamp(.65,1);
    const core=packed.mul(.65).add(opticalGas.mul(.35)).add(thickness.mul(.25)).clamp(0,1);
-   const porous=fragment.mul(float(.48).add(core.mul(.52)));
-   const microShade=float(.78).add(fineCells.mul(.22));
-   const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.45).add(core.mul(.55)))):film.max(volume).mul(fragment)).mul(c.b).mul(fade).clamp(0,.88);
+   const porous=fragment.mul(float(.62).add(core.mul(.38)));
+   const microShade=float(.66).add(fineCells.mul(.34));
+   const opacity=(naturalWaveWhitewater?film.mul(porous).add(volume.mul(float(1).sub(film)).mul(float(.25).add(core.mul(.50))).mul(fragment.mul(.65).add(.35))):film.max(volume).mul(fragment)).mul(c.b).mul(fade).clamp(0,.88);
    const bright=density.mul(.85).add(gas.mul(.55)).mul(-1.5).exp().negate().add(1).mul(.24).add(.72).add(packed.mul(.17)).clamp(0,1).mul(c.a.mul(.32).add(.68)).mul(microShade).mul(internalLight);
    const mat=new THREE.MeshPhysicalNodeMaterial({color:0xffffff,roughness:.72,metalness:0,ior:1.333,transparent:true,depthWrite:false,depthTest:true,side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,alphaTest:.018});
    mat.colorNode=naturalWaveWhitewater?vec3(.67,.79,.80).mul(float(1).sub(core)).add(vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1)).mul(core)):vec3(bright.mul(.94),bright.add(.025).min(1),bright.add(.045).min(1));
@@ -10315,7 +10313,6 @@ function animateWaves(t){
  const filmAttribute=nearGeometry.attributes.shoreFilmOpacity,film=filmAttribute?.array;
  const interfaceAttribute=nearGeometry.attributes.interfaceColumn,interfaceData=interfaceAttribute?.array;
  const foamFlowAttribute=nearGeometry.attributes.shoreFoamFlow,foamFlowData=foamFlowAttribute?.array;
- const capAttribute=nearGeometry.attributes.offshoreWhitecapRisk,capData=capAttribute?.array;
  if(!nearGeometry.userData.deformationWeights)nearGeometry.userData.deformationWeights=new Float32Array(arr.length/3);
  const deformationWeights=nearGeometry.userData.deformationWeights;
  const crestGate=gpuCrestReconstruction?offshoreGPU?.crestGate:null;if(crestGate)crestGate.fill(0);
@@ -10336,12 +10333,11 @@ function animateWaves(t){
   if(film)film[i/3]=1;
   if(interfaceData){interfaceData[i/3*2]=-1;interfaceData[i/3*2+1]=0;}
   if(foamFlowData){foamFlowData[i/3*2]=0;foamFlowData[i/3*2+1]=0;}
-  if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);if(capData)capData[i/3]=w.shoreDistance>65?Math.max(w.breakRisk,Math.min(1,w.compression)*.65):0;oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
+  if(offshoreGPU?.mask[i/3]){if((i/3>=tintStart&&i/3<tintEnd)||!meshData.gpuTintReady?.[i/3]){const w=waveField(x,z,t);oceanSpectralTint(x,z,w.height,w.slopeX,w.slopeZ,nearColorData,i);(meshData.gpuTintReady||(meshData.gpuTintReady=new Uint8Array(arr.length/3)))[i/3]=1;}deformationWeights[i/3]=0;continue;}
   if(meshData.gpuTintReady)meshData.gpuTintReady[i/3]=0;
   let cached=coastCache[i/3];
   if(!cached){const ax=px+meshData.coastCacheX,az=pz+meshData.coastCacheZ;cached=coastalWavePhase(ax,az,{});if(cached.distance<65)cached.depth=seabedDepth(ax,az,cached.distance);cached.phaseData=new Float64Array(phaseWaves.length*2);for(let k=0;k<phaseWaves.length;k++){const w=phaseWaves[k],baseWave=k<waveComponents.length,p=w.kx*(ax+(baseWave?cached.shiftX:0))+w.kz*(az+(baseWave?cached.shiftZ:0))+w.phase;cached.phaseData[k*2]=Math.sin(p);cached.phaseData[k*2+1]=Math.cos(p);}coastCache[i/3]=cached;}
   const wave=waveField(x,z,t,waveState,cached,Math.hypot(px,pz),meshData.angularSpacing||0);
-  if(capData)capData[i/3]=wave.shoreDistance>65?Math.max(wave.breakRisk,Math.min(1,wave.compression)*.65):0;
   const shoreOff=z-islandCoastZ(Math.max(-65,Math.min(65,x)));
   const lockT=Math.max(0,Math.min(1,(shoreOff-20.18)/8));
   const sideT=Math.max(0,Math.min(1,(65-Math.abs(x))/7));
@@ -10524,7 +10520,6 @@ function animateWaves(t){
  nearGeometry.attributes.color.needsUpdate=true;
  if(filmAttribute)filmAttribute.needsUpdate=true;
  if(interfaceData)interfaceAttribute.needsUpdate=true;
- if(capAttribute)capAttribute.needsUpdate=true;
  if(foamFlowAttribute)foamFlowAttribute.needsUpdate=true;
  nearGeometry.attributes.normal.needsUpdate=true;
 }
@@ -11759,7 +11754,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.7 volumetric fallback: '+volumeMarchFault);
+ status('28.48.8 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12203,4 +12198,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.8 -->

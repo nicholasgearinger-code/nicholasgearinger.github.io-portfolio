@@ -3,7 +3,7 @@
 // two radix-2 inverse FFT axes, and keeps its height field resident in storage.
 // Separate GPU device from Three.js: readback currently supplies mesh/boat
 // sampling, until native Three.js WebGPU buffer sharing is implemented.
-export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null,evolvingSpectrum=false,smoothSnapshots=false}={}){
+export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null,evolvingSpectrum=false,smoothSnapshots=false,spectralFields=false}={}){
  if(!navigator.gpu)throw Error('WebGPU API unavailable');
  const n=resolution|0;
  if(![64,128].includes(n))throw Error('FFT grid must be 64 or 128');
@@ -11,7 +11,7 @@ export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},
  const adapter=ownsDevice?await navigator.gpu.requestAdapter({powerPreference:'high-performance'}):null;
  if(ownsDevice&&!adapter)throw Error('WebGPU compute adapter unavailable');
  const device=sharedDevice||await adapter.requestDevice();
- const cells=n*n,bytes=cells*8,stages=Math.log2(n),tau=Math.PI*2;
+ const cells=n*n,lanes=spectralFields?4:1,stride=lanes*2,bytes=cells*8*lanes,stages=Math.log2(n),tau=Math.PI*2;
  let rng=0x7b5d32e1;
  function random(){
   rng^=rng<<13;rng^=rng>>>17;rng^=rng<<5;
@@ -54,7 +54,7 @@ export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},
  for(let i=0;i<initial.length;i++)initial[i]*=gain;
  energy=targetEnergy;
  const storage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST;
- const h0=device.createBuffer({size:bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+ const h0=device.createBuffer({size:cells*8,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
  const spectralA=device.createBuffer({size:cells*4,usage:storage});
  const spectralB=device.createBuffer({size:cells*4,usage:storage});
  const spectralCfg=device.createBuffer({size:16,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
@@ -99,7 +99,19 @@ fn main(@builtin(global_invocation_id) id:vec3u){
  let value=complexMul(h,plus)+complexMul(conjugate,minus);
  // Normalize in spatial domain after the two inverse transforms.
  // Fixed amplitude is calibrated in meters and clamped only at readback.
- field[reversed(y)*N+reversed(x)]=value*p.strength;
+ let dst=(reversed(y)*N+reversed(x))*${lanes}u;
+ field[dst]=value*p.strength;
+ ${spectralFields?`// Hermitian quadrature displacement and analytical time derivative.
+ let first=complexMul(h,plus);let second=complexMul(conjugate,minus);
+ let diff=(first-second)*w;let vy=vec2f(-diff.y,diff.x);
+ let unit=k/max(length(k),.00001);
+ // +i k/|k| with this inverse-FFT sign compresses crests.
+ let q=vec2f(-value.y,value.x);let qv=vec2f(-vy.y,vy.x);
+ let ax=select(unit.x,0.,x==N/2u);let az=select(unit.y,0.,y==N/2u);
+ let dx=q*ax;let dz=q*az;let vx=qv*ax;let vz=qv*az;
+ field[dst+1u]=(dx+vec2f(-dz.y,dz.x))*p.strength;
+ field[dst+2u]=(vx+vec2f(-vz.y,vz.x))*p.strength;
+ field[dst+3u]=vy*p.strength;`:''}
 }`});
  const butterfly=device.createShaderModule({code:`
 const N:u32=${n}u;
@@ -125,10 +137,13 @@ fn main(@builtin(global_invocation_id) id:vec3u){
  var ia:u32;var ib:u32;
  if(step.axis==0u){ia=y*N+index0;ib=y*N+index1;}
  else{ia=index0*N+x;ib=index1*N+x;}
- let a=sourceField[ia];let b=sourceField[ib];
  let phase=TAU*f32(k)/f32(width);
- let rotating=cmul(b,vec2f(cos(phase),sin(phase)));
- targetField[y*N+x]=select(a+rotating,a-rotating,offset>=step.half);
+ let twiddle=vec2f(cos(phase),sin(phase));
+ for(var lane=0u;lane<${lanes}u;lane=lane+1u){
+  let a=sourceField[ia*${lanes}u+lane];let b=sourceField[ib*${lanes}u+lane];
+  let rotating=cmul(b,twiddle);
+  targetField[(y*N+x)*${lanes}u+lane]=select(a+rotating,a-rotating,offset>=step.half);
+ }
 }`});
  for(const [name,shader]of [['evolution',evolution],['butterfly',butterfly]]){
   const info=await shader.getCompilationInfo();
@@ -198,7 +213,7 @@ fn exchange(i:u32,j:u32)->f32{
   if(!smoothSnapshots||!latest||!Number.isFinite(t))return;
   if(!display){display=latest.slice();displayStart=display.slice();displayTarget=latest;displayFrame=frameCount;displayTime=t;return;}
   const alpha=Math.max(0,Math.min(1,(t-displayTime)/displayDuration));
-  for(let i=0;i<display.length;i+=2)display[i]=displayStart[i]+(displayTarget[i]-displayStart[i])*alpha;
+  for(let i=0;i<display.length;i++)display[i]=displayStart[i]+(displayTarget[i]-displayStart[i])*alpha;
   if(displayFrame!==frameCount){
    displayStart.set(display);displayTarget=latest;displayFrame=frameCount;
    displayDuration=Math.max(.065,Math.min(.18,t-displayTime));displayTime=t;
@@ -206,12 +221,12 @@ fn exchange(i:u32,j:u32)->f32{
  }
  function packDisplay(p){
   if(!smoothSnapshots||!display||!latest||p.length!==cells*4)return false;
-  for(let i=0;i<cells;i++){const h=Math.max(-12,Math.min(12,display[i*2]/cells)),v=Math.round((h+12)/24*65535),q=i*4;p[q]=v>>8;p[q+1]=v&255;p[q+2]=0;p[q+3]=255;}
+  for(let i=0;i<cells;i++){const h=Math.max(-12,Math.min(12,display[i*stride]/cells)),v=Math.round((h+12)/24*65535),q=i*4;p[q]=v>>8;p[q+1]=v&255;p[q+2]=spectralFields?Math.round(Math.max(0,Math.min(255,128+display[i*stride+2]/cells*63))):128;p[q+3]=spectralFields?Math.round(Math.max(0,Math.min(255,128+display[i*stride+3]/cells*63))):128;}
   return true;
  }
  let renderTarget=null,packPipeline=null,packBuffer=null,packGroup=null,renderFrames=0,renderFault='',renderPending=false;
  async function attachRenderTexture(texture){
-  if(disposed||!texture||texture.format!=='rgba8unorm'||texture.width!==n||texture.height!==n||!(texture.usage&GPUTextureUsage.COPY_DST))return false;
+  if(spectralFields||disposed||!texture||texture.format!=='rgba8unorm'||texture.width!==n||texture.height!==n||!(texture.usage&GPUTextureUsage.COPY_DST))return false;
   if(renderTarget===texture&&packPipeline)return true;
   if(renderPending)return false;renderPending=true;
   try{
@@ -272,9 +287,10 @@ fn exchange(i:u32,j:u32)->f32{
     const candidate=new Float32Array(staging.getMappedRange()).slice();
     staging.unmap();
     let squares=0,imagSquares=0,nextPeak=0,finite=true;
-    for(let i=0;i<candidate.length;i+=2){
+    for(let i=0;i<candidate.length;i+=stride){
      const re=candidate[i]/cells,im=candidate[i+1]/cells;
      if(!Number.isFinite(re)||!Number.isFinite(im)){finite=false;break;}
+     if(spectralFields){for(let j=2;j<stride;j++)if(!Number.isFinite(candidate[i+j])||Math.abs(candidate[i+j]/cells)>24){finite=false;break;}}
      squares+=re*re;imagSquares+=im*im;
      nextPeak=Math.max(nextPeak,Math.abs(re));
     }
@@ -289,23 +305,25 @@ fn exchange(i:u32,j:u32)->f32{
    }).catch(error=>{busy=false;failures++;if(failures<=2)onError(String(error));});
   }catch(error){busy=false;failures++;if(failures<=2)onError(String(error));}
  }
- function sample(x,z){
+ function sampleChannel(x,z,channel=0){
   if(!latest||!Number.isFinite(x)||!Number.isFinite(z))return 0;
   const u=((x/domain)%1+1)%1*n,v=((z/domain)%1+1)%1*n;
   const ix=Math.floor(u),iy=Math.floor(v),tx=u-ix,ty=v-iy;
   const field=smoothSnapshots&&display?display:latest;
-  const a=field[(iy*n+ix)*2],b=field[(iy*n+(ix+1)%n)*2];
-  const c=field[(((iy+1)%n)*n+ix)*2];
-  const d=field[(((iy+1)%n)*n+(ix+1)%n)*2];
+  const a=field[(iy*n+ix)*stride+channel],b=field[(iy*n+(ix+1)%n)*stride+channel];
+  const c=field[(((iy+1)%n)*n+ix)*stride+channel];
+  const d=field[(((iy+1)%n)*n+(ix+1)%n)*stride+channel];
   const result=((a+(b-a)*tx)*(1-ty)+(c+(d-c)*tx)*ty)/cells;
   return Number.isFinite(result)?Math.max(-12,Math.min(12,result)):0;
  }
+ function sample(x,z){return sampleChannel(x,z,0);}
+ function sampleMotion(x,z,out={}){out.dx=spectralFields?sampleChannel(x,z,2):0;out.dz=spectralFields?sampleChannel(x,z,3):0;out.vx=spectralFields?sampleChannel(x,z,4):0;out.vz=spectralFields?sampleChannel(x,z,5):0;out.vy=spectralFields?sampleChannel(x,z,6):0;return out;}
  function dispose(){
   disposed=true;renderTarget=null;packBuffer?.destroy();h0.destroy();a.destroy();b.destroy();params.destroy();spectralA.destroy();spectralB.destroy();spectralCfg.destroy();
   for(const uniform of uniforms)uniform.destroy();
   if(!busy)staging.destroy();if(ownsDevice)device.destroy();
  }
- return {request,sample,advanceDisplay,packDisplay,smoothSnapshots,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
+ return {request,sample,sampleMotion,spectralFields,advanceDisplay,packDisplay,smoothSnapshots,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
   get validationFrames(){return verifiedFrames;},get rms(){return rms;},
   get peak(){return peak;},get imaginaryLeak(){return imaginaryLeak;},
   get frameCount(){return frameCount;},get failures(){return failures;},

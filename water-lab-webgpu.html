@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.11 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.12 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.11</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.12</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7380,9 +7380,9 @@ function evolveFoamTopology(age,cohesion,rupture,thickness,density,neighbors,str
  const present=clamp(density*3);
  if(present<.015&&fresh<.005){out.age=out.cohesion=out.rupture=out.thickness=0;return out;}
  const a=clamp((age+dt*.16)*(1-fresh));
- const merge=clamp((neighbors-.12)*2.2)*(1-clamp(strain*.85));
- const tear=clamp(strain*(naturalBreakers?1.25:.95)+.48*a)*present;
- const drain=a*(1-.75*clamp(density))*.40;
+ const merge=clamp((neighbors-.12)*2.2)*(1-clamp(strain*.85))*(1-.55*rupture);
+ const tear=clamp(strain*(naturalBreakers?1.25:.95)+.48*a+.38*rupture*a)*present;
+ const drain=a*(1-.75*clamp(density))*.40+.30*rupture;
  out.age=a;
  out.cohesion=clamp((cohesion+dt*(merge*(1-cohesion)*1.6-tear*cohesion*1.3))*(1-fresh)+fresh*.92);
  out.rupture=clamp((rupture+dt*(tear*(1-rupture)*1.8-merge*rupture*.95))*(1-fresh));
@@ -7426,9 +7426,9 @@ struct Input {old:vec4f,force:vec4f}
  let present=clamp(density*3.,0.,1.);
  if(present<.015&&fresh<.005){output[p]=vec4f(0.);return;}
  let a=clamp((v.old.x+dt*.16)*(1.-fresh),0.,1.);
- let merge=clamp((neighbors-.12)*2.2,0.,1.)*(1.-clamp(strain*.85,0.,1.));
- let tear=clamp(strain*${naturalBreakers?'1.25':'.95'}+.48*a,0.,1.)*present;
- let drain=a*(1.-.75*clamp(density,0.,1.))*.40;
+ let merge=clamp((neighbors-.12)*2.2,0.,1.)*(1.-clamp(strain*.85,0.,1.))*(1.-.55*v.old.z);
+ let tear=clamp(strain*${naturalBreakers?'1.25':'.95'}+.48*a+.38*v.old.z*a,0.,1.)*present;
+ let drain=a*(1.-.75*clamp(density,0.,1.))*.40+.30*v.old.z;
  let cohesion=clamp((v.old.y+dt*(merge*(1.-v.old.y)*1.6-tear*v.old.y*1.3))*(1.-fresh)+fresh*.92,0.,1.);
  let rupture=clamp((v.old.z+dt*(tear*(1.-v.old.z)*1.8-merge*v.old.z*.95))*(1.-fresh),0.,1.);
  let thickness=clamp((v.old.w*exp(-dt*(.18+drain+.25*tear))+dt*merge*.16)*(1.-fresh)+fresh*max(.35,present),0.,1.);
@@ -7893,10 +7893,13 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
     }
     foamOrganicAtlas=new THREE.DataTexture(pixels,n,n,THREE.RGBAFormat);foamOrganicAtlas.wrapS=foamOrganicAtlas.wrapT=THREE.RepeatWrapping;foamOrganicAtlas.minFilter=THREE.LinearMipmapLinearFilter;foamOrganicAtlas.magFilter=THREE.LinearFilter;foamOrganicAtlas.generateMipmaps=true;foamOrganicAtlas.needsUpdate=true;
    }
+   const filmStretch=b.b.mul(.28).add(shear.mul(.12));
    const materialUV=vec2(mx,mz).div(17.3);
-   const cells=texture(foamDetailAlpha,materialUV).g;
-   const fineCells=texture(foamDetailAlpha,materialUV.mul(3.73).add(vec2(.17,.39))).g;
-   const microCells=cells.mul(.66).add(fineCells.mul(.34));
+   const filmUV=materialUV.add(vec2(b.g.sub(.5),b.b.sub(.5)).mul(filmStretch.mul(.045)));
+   const cells=texture(foamDetailAlpha,filmUV).g;
+   const fineCells=texture(foamDetailAlpha,filmUV.mul(3.73).add(vec2(.17,.39))).g;
+   const coarsening=b.g.mul(.25).add(b.b.mul(.15)).clamp(0,.40);
+   const microCells=cells.mul(float(.66).add(coarsening)).add(fineCells.mul(float(.34).sub(coarsening.mul(.75))));
    const organic=texture(foamOrganicAtlas,vec2(mx,mz).div(32));
    const threshold=b.b.mul(.35).add(b.r.mul(.105)).add(b.g.mul(.16)).sub(b.a.mul(.24)).sub(thickness.mul(.14)).add(.25);
    const repair=b.a.mul(.42).add(fresh.mul(.55)).clamp(0,.82);
@@ -11755,7 +11758,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.11 volumetric fallback: '+volumeMarchFault);
+ status('28.48.12 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12199,4 +12202,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.11 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.12 -->

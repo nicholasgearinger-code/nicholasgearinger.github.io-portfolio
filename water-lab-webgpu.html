@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -127,6 +127,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
    <div class="diagnosticBody">
     <p>Separate renderer test; the original FFT lab remains unchanged.</p>
     <div id="metrics"><span id="backend">Backend: detecting</span><span id="resolution">Resolution: —</span><span id="buoyancyState">Buoyancy: initializing</span><span id="driveStatus">Drive: STOP</span><span id="distanceStatus">Travel: 0 m</span><span id="heading">Heading: 0°</span><span id="wakeStatus">Wake: dynamic</span><span id="fftStatus">FFT: initializing</span><span id="wakeSignal">Ripples: waiting</span><span id="foamStatus">Foam: initializing</span></div>
+    <div style="display:grid;gap:5px;margin:8px 0"><label for="opticsDebugView">Surface diagnostic (reloads view)</label><select id="opticsDebugView" style="width:100%"><option value="normal">Normal rendering</option><option value="reflection">Reflection only</option><option value="refraction">Refraction sample only</option><option value="scatter">Water scattering only</option><option value="normals">Surface normals (RGB)</option><option value="foam">Coastal foam coverage</option><option value="depth">Optical path (near white)</option><option value="mask">Local depth validity (green/red)</option><option value="capture">Raw scene capture</option></select><label><input type="checkbox" id="opticsHideOverlays"> Hide separate foam / hull overlays</label><small>Above water only. Select Normal to restore the standard shader. Hidden overlays are visual only.</small></div>
     <p id="opticalAudit" style="white-space:pre-line;color:#bcece8">Optical pipeline: waiting</p>
     <p id="log" aria-live="polite">Checking GPU access…</p>
    </div>
@@ -134,6 +135,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
  </div>
 </div>
 <script>if(new URLSearchParams(location.search).has("captureColor"))document.getElementById("captureProbeUI").hidden=false;if(new URLSearchParams(location.search).has("diagnostics"))document.getElementById("diagnostics").open=true;</script>
+<script>(()=>{const q=new URLSearchParams(location.search),v=document.getElementById("opticsDebugView"),h=document.getElementById("opticsHideOverlays");const mode=q.get("opticsDebug")||"normal";v.value=[...v.options].some(o=>o.value===mode)?mode:"normal";h.checked=q.has("hideOpticsOverlays");const apply=()=>{const p=new URL(location.href);if(v.value==="normal")p.searchParams.delete("opticsDebug");else p.searchParams.set("opticsDebug",v.value);if(h.checked)p.searchParams.set("hideOpticsOverlays","1");else p.searchParams.delete("hideOpticsOverlays");p.searchParams.set("diagnostics","1");location.href=p.href;};v.addEventListener("change",apply);h.addEventListener("change",apply);})();</script>
 <div id="controls" class="panel">
  <div class="quickBar">
   <button id="modeSwitch" aria-pressed="true">Camera: Chase</button><button id="leaveBoat" type="button">Leave boat</button>
@@ -364,6 +366,8 @@ function updateSurfaceMirror(t){
 const liveOpticsTest=!new URLSearchParams(location.search).has('legacyOptics')&&!new URLSearchParams(location.search).has('captureColor')&&!new URLSearchParams(location.search).has('transmissionProbe');
 const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has('captureColor');
 let liveOpticsFault='';
+const opticsDebugMode=new URLSearchParams(location.search).get('opticsDebug')||'normal';
+const hideOpticsOverlays=new URLSearchParams(location.search).has('hideOpticsOverlays');
 let sharedSurfaceSigma=null,liveMicroControls=null;
 const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics');
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
@@ -744,6 +748,17 @@ function updateColorProbe(t){
       const contactCoverage=soft(.002,.045,filmDepth);
       opticalColor=captured.mul(float(1).sub(contactCoverage)).add(opticalColor.mul(contactCoverage));
       refractionProbeMaterial.colorNode=refinedLiveRadiance?captured.mul(float(1).sub(coverage)).add(opticalColor.mul(coverage)):valid.select(opticalColor,captured);
+      // Compile only the requested diagnostic output. Normal mode keeps the exact baseline graph.
+      switch(opticsDebugMode){
+       case 'reflection':refractionProbeMaterial.colorNode=reflectedSky;break;
+       case 'refraction':refractionProbeMaterial.colorNode=transmittedColor;break;
+       case 'scatter':refractionProbeMaterial.colorNode=waterRadiance.add(lagoonRadiance);break;
+       case 'normals':refractionProbeMaterial.colorNode=opticalWorldNormal.normalize().mul(.5).add(.5);break;
+       case 'foam':refractionProbeMaterial.colorNode=vec3(foamCoverage);break;
+       case 'depth':refractionProbeMaterial.colorNode=vec3(opticalPath.mul(-.12).exp());break;
+       case 'mask':refractionProbeMaterial.colorNode=lagoonColumn.x.greaterThanEqual(0).select(vec3(.08,.85,.18),vec3(.85,.08,.12));break;
+       case 'capture':refractionProbeMaterial.colorNode=captured;break;
+      }
       refractionProbeMaterial.depthWrite=true;
       refractionProbeMaterial.depthTest=true;
       refractionProbeMaterial.toneMapped=false;
@@ -11435,7 +11450,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.2 volumetric fallback: '+volumeMarchFault);
+ status('28.46.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11762,15 +11777,17 @@ async function init3D(forceWebGL=false){
    const live=liveOpticsTest&&!liveOpticsFault&&!colorProbeFault&&!pathProbeFault&&colorProbeReady&&refractionProbeMaterial&&underwaterBlend<.08&&nearWater?.material===waterNearMaterial;
    if(live){
     if($('captureProbeStatus'))$('captureProbeStatus').textContent='Live tropical optical surface active';
-    nearWater.userData.opticsPath='Live tropical composite';
+    nearWater.userData.opticsPath='Live tropical composite'+(opticsDebugMode!=='normal'?' · diagnostic '+opticsDebugMode:'')+(hideOpticsOverlays?' · overlays hidden':'');
     const original=nearWater.material;
+    const debugHidden=[];
+    if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
      nearWater.material=refractionProbeMaterial;
      pending=renderer.render(scene,camera);
      if(pending?.catch)pending.catch(e=>{liveOpticsFault=String(e?.message||e);status('Live optics fallback: '+liveOpticsFault);});
     }catch(e){liveOpticsFault=String(e?.message||e);status('Live optics fallback: '+liveOpticsFault);}
-    finally{nearWater.material=original;}
+    finally{nearWater.material=original;for(const obj of debugHidden)obj.visible=true;}
     if(liveOpticsFault)pending=renderer.render(scene,camera);
    }else {nearWater.userData.opticsPath='Physical fallback';pending=useScreen?screenLightPipeline.render():renderer.render(scene,camera);}
    if($('opticalAudit')){const audit=$('opticalAudit');const line='Renderer: '+nearWater.userData.opticsPath; if(!audit.textContent.includes(line))audit.textContent=audit.textContent.replace(/\nRenderer: [^\n]*/g,'')+'\n'+line;}
@@ -11872,4 +11889,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.3 -->

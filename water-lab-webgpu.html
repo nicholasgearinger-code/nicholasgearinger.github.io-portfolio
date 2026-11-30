@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.1 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.2 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.1</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.2</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -268,7 +268,7 @@ let createWakeSolver,createGPUFFTOcean;
 try {
  ({createWakeSolver}=await import('./rift/water_lab_wake_solver.js?v=24-0'));
  window.__waterLoading?.progress(5,'Loading FFT ocean module…');
- ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-46-9'));
+ ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-47-2'));
  window.__waterLoading?.progress(7,'Preparing simulation code…');
 } catch(error) {
  window.__waterLoading?.fail('Module loading failed: '+(error?.message||error));
@@ -5119,7 +5119,10 @@ function setupOffshoreGPU(mat,geo){
   const originalColor=mat.colorNode;
   const crestGate=new Float32Array(count);geo.setAttribute('crestGate',new THREE.BufferAttribute(crestGate,1).setUsage(THREE.DynamicDrawUsage));
   const crestPackets=Array.from({length:4},()=>[uniform(new THREE.Vector4()),uniform(new THREE.Vector4()),uniform(new THREE.Vector4())]);
-  const fftSample=(x,z)=>{const v=texture(fftTex,vec2(x,z).div(96).add(1/128)).level(0);return v.r.mul(255*256).add(v.g.mul(255)).div(65535).mul(24).sub(12);};
+  const fftPixel=(x,z)=>texture(fftTex,vec2(x,z).div(96).add(1/128)).level(0);
+  const fftHeight=v=>v.r.mul(255*256).add(v.g.mul(255)).div(65535).mul(24).sub(12);
+  const fftSample=(x,z)=>fftHeight(fftPixel(x,z));
+  const spectralMotionEnabled=!params.has('rawFFT')&&!params.has('legacySpectral');
   mat.positionNode=Fn(()=>{
    const pos=positionGeometry.toVar();
    If(attribute('offshoreMask','float').greaterThan(.5),()=>{
@@ -5155,9 +5158,12 @@ function setupOffshoreGPU(mat,geo){
     If(extra.w.greaterThan(.00001),()=>{
     fx.assign(fftSample(x.add(.72),z).sub(fftSample(x.sub(.72),z)).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
     fz.assign(fftSample(x,z.add(.72)).sub(fftSample(x,z.sub(.72))).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
-    h.addAssign(fftSample(x,z).mul(extra.w).mul(attenuation).mul(fftBand));
+    const center=fftPixel(x,z),gain=extra.w.mul(attenuation).mul(fftBand);
+    h.addAssign(fftHeight(center).mul(gain));
+    if(spectralMotionEnabled){const orbit=controls.w.mul(.65).add(.35).mul(gain);dx.addAssign(center.b.mul(255).sub(128).div(63).mul(orbit));dz.addAssign(center.a.mul(255).sub(128).div(63).mul(orbit));}
     });
-    If(controls.w.greaterThan(.005),()=>{sx.addAssign(fx);sz.addAssign(fz);dx.subAssign(fx.mul(controls.w).mul(.35));dz.subAssign(fz.mul(controls.w).mul(.35));});
+    sx.addAssign(fx);sz.addAssign(fz);
+    if(!spectralMotionEnabled)If(controls.w.greaterThan(.005),()=>{dx.subAssign(fx.mul(controls.w).mul(.35));dz.subAssign(fz.mul(controls.w).mul(.35));});
     // Match the CPU depth-limited wave response using cached cap and blend.
     const cap=cb.w.max(.018);
     // Exact blend is supplied separately from attenuation in the mask attribute.
@@ -5367,6 +5373,7 @@ const waveComponents=[
 // Point sampling inverts the horizontal warp approximately, keeping the
 // boat's four buoyancy probes aligned with the rendered surface.
 const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
+const fftMotionScratch={},fftHullMotionScratch={};
 // All physical probes and water vertices call the same hybrid wave
 // function. Native WebGPU FFT supplies a time-evolved spectral height
 // field with asynchronous, throttled CPU readback; analytic rolling
@@ -5435,17 +5442,17 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
   const scale=fftEnergy*waveHeight*fftMix*shoreAttenuation*fftBand;
   const value=gpuFFT.sample(x,z);
   if(Number.isFinite(value))elevation+=value*scale;
+  if(gpuFFT.spectralFields){const m=gpuFFT.sampleMotion(x,z,fftMotionScratch),gain=scale*(.35+.65*waveChop);dx+=m.dx*gain;dz+=m.dz*gain;velX+=m.vx*gain;velZ+=m.vz*gain;velY+=m.vy*scale;}
   // Use spectral height gradients to displace wave crests laterally.
   // These read cached CPU field data; no synchronous GPU readback.
-  if(waveChop>.005){
+  if(waveChop>.005||gpuFFT.spectralFields){
    const d=.72;
    const sx=(gpuFFT.sample(x+d,z)-gpuFFT.sample(x-d,z))/(2*d);
    const sz=(gpuFFT.sample(x,z+d)-gpuFFT.sample(x,z-d))/(2*d);
    if(Number.isFinite(sx)&&Number.isFinite(sz)){
     slopeX+=scale*sx;
     slopeZ+=scale*sz;
-    dx-=waveChop*scale*sx*.35;
-    dz-=waveChop*scale*sz*.35;
+    if(!gpuFFT.spectralFields){dx-=waveChop*scale*sx*.35;dz-=waveChop*scale*sz*.35;}
    }
   }
  }
@@ -5510,7 +5517,7 @@ async function startFFT(){
  fftMessage('22.0: initializing deterministic 64² spectrum…');
  try{
   const next=await createGPUFFTOcean({
-   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),smoothSnapshots:!new URLSearchParams(location.search).has('rawFFT'),evolvingSpectrum:!new URLSearchParams(location.search).has('fixedSpectrum'),
+   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),smoothSnapshots:!new URLSearchParams(location.search).has('rawFFT'),spectralFields:!new URLSearchParams(location.search).has('rawFFT')&&!new URLSearchParams(location.search).has('legacySpectral'),evolvingSpectrum:!new URLSearchParams(location.search).has('fixedSpectrum'),
    onError:message=>{
     fftFault=String(message);
     fftMessage('analytic fallback · '+fftFault.slice(0,48));
@@ -10608,6 +10615,7 @@ function stepBoat(dt,t){
     const asym=crestAsymmetry*(naturalWaveWhitewater?-.14:.095);
     orbitalY-=speed*(Math.cos(phase)-4*asym*Math.sin(phase)*Math.cos(phase));
    }
+   if(gpuFFT?.spectralFields&&gpuFFT.ready&&!fftFault&&fftMix>.0005){const m=gpuFFT.sampleMotion(x,z,fftHullMotionScratch),gain=fftEnergy*waveHeight*fftMix*shore*Math.exp(-.25*Math.min(.65,depth));orbitalX+=m.vx*gain*(.35+.65*waveChop);orbitalZ+=m.vz*gain*(.35+.65*waveChop);orbitalY+=m.vy*gain;}
    const ux=orbitalX*(ok?.35:1)+(ok?hullFlowSample.x*.65:0)+breaker.x*.65;
    const uz=orbitalZ*(ok?.35:1)+(ok?hullFlowSample.z*.65:0)+breaker.z*.65;
    const uy=orbitalY*.75+(ok?hullFlowSample.y*.25:0)+(wakeSolver?.sampleVelocity(x,z)||0)*.15+breaker.y*.65;
@@ -11503,7 +11511,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.1 volumetric fallback: '+volumeMarchFault);
+ status('28.47.2 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11943,4 +11951,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.1 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.2 -->

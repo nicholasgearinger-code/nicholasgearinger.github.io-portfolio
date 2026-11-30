@@ -28,16 +28,31 @@ export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},
   const kx=tau*fx/domain,kz=tau*fy/domain,k=Math.hypot(kx,kz);
   const i=(y*n+x)*2;
   if(k<.025||k>3){initial[i]=0;initial[i+1]=0;continue;}
-  const wind=(kx*.86+kz*.51)/k;
-  const spread=.18+.82*Math.pow(Math.max(0,wind),3);
-  const amp=(.9*Math.exp(-.5*((k-.11)/.065)**2)
-   +.30*Math.exp(-.5*((k-.36)/.21)**2)
-   +.06*Math.exp(-.5*((k-1.05)/.57)**2))*spread;
+  // Directional JONSWAP-shaped frequency density converted to a 2-D k spectrum.
+  // The 96 m periodic tile resolves wind sea and secondary swell; the main
+  // long-period swell remains in the shared analytic field.
+  const omega=Math.sqrt(9.81*k),cg=9.81/(2*omega);
+  const spectrum=(period,gamma,angle,spread)=>{
+   const peak=tau/period,r=omega/peak,sigma=r<=1?.07:.09;
+   const enhancement=Math.pow(gamma,Math.exp(-.5*((r-1)/sigma)**2));
+   const density=Math.pow(r,-5)*Math.exp(-1.25*Math.pow(r,-4))*enhancement;
+   // The inverse FFT uses +kx*x + omega*t; seed the opposite travel direction.
+   const alignment=-(kx*Math.sin(angle)+kz*Math.cos(angle))/k;
+   const directional=Math.pow(Math.max(0,(1+alignment)*.5),spread);
+   return density*cg/k*directional;
+  };
+  const taper=Math.exp(-Math.pow(k/1.65,4));
+  const amp=Math.sqrt(Math.max(0,.72*spectrum(5.8,3.3,.18,12)+.28*spectrum(4.3,1.7,1.12,6)))*taper;
   const [real,imag]=gaussian();
   initial[i]=real*amp;initial[i+1]=imag*amp;
   energy+=initial[i]*initial[i]+initial[i+1]*initial[i+1];
  }
  if(!Number.isFinite(energy)||energy<.001)throw Error('Invalid initial spectral energy');
+ // Normalize modal energy to a modest ~0.18 m RMS before the lab's FFT gain.
+ const targetEnergy=(.18*cells/48)**2/2;
+ const gain=Math.sqrt(targetEnergy/energy);
+ for(let i=0;i<initial.length;i++)initial[i]*=gain;
+ energy=targetEnergy;
  const storage=GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC|GPUBufferUsage.COPY_DST;
  const h0=device.createBuffer({size:bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
  const spectralA=device.createBuffer({size:cells*4,usage:storage});
@@ -149,7 +164,7 @@ fn exchange(i:u32,j:u32)->f32{
  let fy=select(i32(y),i32(y)-i32(N),y>N/2u);
  let k=vec2f(f32(fx),f32(fy))*(6.2831853/${domain}.0);
  let mag=length(k);
- let windAlign=max(0.,dot(k/max(.001,mag),vec2f(.86,.51)));
+ let windAlign=max(0.,dot(k/max(.001,mag),vec2f(-.179,-.984)));
  let input=cfg.wind*windAlign*windAlign*smoothstep(.15,.8,mag)*(1.-smoothstep(1.8,3.,mag));
  let transfer=(exchange(i,idx(x+1u,y))+exchange(i,idx(x+N-1u,y))+exchange(i,idx(x,y+1u))+exchange(i,idx(x,y+N-1u)))*.10;
  let loss=cfg.breaking*smoothstep(.25,1.4,mag)*old[i]*old[i]*.16;
@@ -217,7 +232,7 @@ fn exchange(i:u32,j:u32)->f32{
  }
 
  function request(t,{power=1,wind=1,breaking=.3}={}){
-  if(disposed||busy||t-lastRequest<.10)return;
+  if(disposed||busy||t-lastRequest<.065)return;
   const dt=Math.max(0,Math.min(.25,t-lastRequest));busy=true;lastRequest=t;
   try{
    // Spatial IFFT yields N² times the inverse DFT; normalize in CPU

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.3 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.4 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.3</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.4</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4966,44 +4966,52 @@ function islandContainsWorldPoint(x,z){
  if(along<-.015||along>1.015)return false;
  return Math.abs(x)<=62*islandWidthFactor(Math.max(0,Math.min(1,along)))+.45;
 }
-function resolveIslandBoatCollision(previousX,previousZ){
- if(!boat)return false;
- // Test the hull footprint, not just the boat origin, so the bow cannot
- // clip through the beach while the centre is still offshore.
- const c=Math.cos(boatHeading),sn=Math.sin(boatHeading);
- const probes=[[0,0],[-.82,-2.15],[.82,-2.15],[-.82,2.05],[.82,2.05]];
- let blocked=false;
- for(const [lx,lz] of probes){
-  const wx=boat.position.x+lx*c+lz*sn;
-  const wz=boat.position.z-lx*sn+lz*c;
-  if(islandContainsWorldPoint(wx,wz)){blocked=true;break;}
+// A continuous clearance score allows escape from an already overlapping hull.
+function boatShoreClearance(x,z,heading=boatHeading){
+ const c=Math.cos(heading),sn=Math.sin(heading);
+ let minimum=Infinity,land=0;
+ for(const [lx,lz] of [[0,0],[-1.05,-2.1],[1.05,-2.1],[-1.05,2],[1.05,2]]){
+  const wx=x+lx*c+lz*sn,wz=z-lx*sn+lz*c;
+  const d=seabedDepth(wx,wz);
+  minimum=Math.min(minimum,d);
+  if(islandContainsWorldPoint(wx,wz))land++;
  }
- if(!blocked)return false;
- boat.position.x=previousX;boat.position.z=previousZ;
- boatSpeed=Math.min(boatSpeed,0.12);
- hullSlipX=0;hullSlipZ=0;
- return true;
+ return {minimum,land,score:Math.min(.24,minimum)-land*.5};
 }
-function resolveShallowBoatGrounding(previousX,previousZ){
+function resolveBoatShoreMotion(previousX,previousZ,h){
  if(!boat)return false;
- const points=[[0,0],[-1.05,-2.1],[1.05,-2.1],[-1.05,2.0],[1.05,2.0]];
- let minimum=Infinity;
- for(const [lx,lz] of points){
-  const x=boat.position.x+lx*Math.cos(boatHeading)+lz*Math.sin(boatHeading);
-  const z=boat.position.z-lx*Math.sin(boatHeading)+lz*Math.cos(boatHeading);
-  minimum=Math.min(minimum,seabedDepth(x,z));
+ const x=boat.position.x,z=boat.position.z;
+ const now=boatShoreClearance(x,z);
+ if(!now.land&&now.minimum>=.24){
+  const drag=Math.max(0,Math.min(1,(1.5-now.minimum)/1.26));
+  boatSpeed*=Math.exp(-drag*h*2);
+  return false;
  }
- // The hull grounds only at the last few decimetres of water. It can
- // approach the beach through the full shallow shelf before stopping.
- if(minimum<.24){
-  boat.position.x=previousX;boat.position.z=previousZ;
-  boatSpeed=Math.min(boatSpeed,.08);hullSlipX=0;hullSlipZ=0;
-  return true;
+ const prior=boatShoreClearance(previousX,previousZ);
+ // Permit movement that improves clearance, never deeper penetration.
+ if(now.score>prior.score+1e-6)return false;
+ boat.position.x=previousX;boat.position.z=previousZ;
+ boatSpeed=0;hullSlipX=0;hullSlipZ=0;
+ // Pull the joystick back to push off, even when the hull has no buoyant thrust.
+ if(joystickY<-.12){
+  const step=h*1.8*Math.min(1,-joystickY);
+  const fx=Math.sin(boatHeading),fz=Math.cos(boatHeading);
+  const coast=islandCoastZ(Math.max(-65,Math.min(65,previousX)));
+  const radialX=previousX,radialZ=previousZ+11,len=Math.hypot(radialX,radialZ)||1;
+  let best=prior,bx=previousX,bz=previousZ;
+  for(const [dx,dz] of [[fx,fz],[0,1],[radialX/len,radialZ/len],[1,0],[-1,0],[0,-1]]){
+   const tx=previousX+dx*step,tz=previousZ+dz*step,q=boatShoreClearance(tx,tz);
+   if(q.score>best.score+1e-7){best=q;bx=tx;bz=tz;}
+  }
+  // Flat dry shelf: move toward open water only when already on land,
+  // and never increase the number of overlapping hull probes.
+  if(bx===previousX&&bz===previousZ&&prior.land&&previousZ>=coast){
+   const q=boatShoreClearance(previousX,previousZ+step);
+   if(q.land<=prior.land&&q.minimum>=prior.minimum-1e-6)bz=previousZ+step;
+  }
+  boat.position.x=bx;boat.position.z=bz;
  }
- // Shallow water adds realistic drag before the keel touches bottom.
- const drag=Math.max(0,Math.min(1,(1.5-minimum)/1.26));
- boatSpeed*=1-drag*.035;
- return false;
+ return true;
 }
 
 function createSeabed(){
@@ -10434,8 +10442,7 @@ function stepBoatClassic(dt,t){
   const priorBoatX=boat.position.x,priorBoatZ=boat.position.z;
   boat.position.x+=(-Math.sin(boatHeading)*boatSpeed+hullSlipX)*h;
   boat.position.z+=(-Math.cos(boatHeading)*boatSpeed+hullSlipZ)*h;
-  resolveIslandBoatCollision(priorBoatX,priorBoatZ);
-  resolveShallowBoatGrounding(priorBoatX,priorBoatZ);
+  resolveBoatShoreMotion(priorBoatX,priorBoatZ,h);
   totalTravel+=boatSpeed*h;
   boat.rotation.y=boatHeading;
   const dynamic=hullPhysics==='dynamic';
@@ -10605,8 +10612,7 @@ function stepBoat(dt,t){
   const priorBoatX=boat.position.x,priorBoatZ=boat.position.z;
   boat.position.x+=(-Math.sin(boatHeading)*boatSpeed+hullSlipX)*h;
   boat.position.z+=(-Math.cos(boatHeading)*boatSpeed+hullSlipZ)*h;
-  resolveIslandBoatCollision(priorBoatX,priorBoatZ);
-  resolveShallowBoatGrounding(priorBoatX,priorBoatZ);
+  resolveBoatShoreMotion(priorBoatX,priorBoatZ,h);
   totalTravel+=Math.hypot(boatSpeed,sideBound)*h;
   // Reserve buoyancy represents enclosed displacement when the deck is awash.
   // It is a bounded safety force, not a position snap.
@@ -11450,7 +11456,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.3 volumetric fallback: '+volumeMarchFault);
+ status('28.46.4 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11889,4 +11895,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.3 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.4 -->

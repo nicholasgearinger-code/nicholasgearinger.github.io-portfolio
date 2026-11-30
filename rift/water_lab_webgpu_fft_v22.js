@@ -323,7 +323,7 @@ fn exchange(i:u32,j:u32)->f32{
   for(const uniform of uniforms)uniform.destroy();
   if(!busy)staging.destroy();if(ownsDevice)device.destroy();
  }
- return {request,sample,sampleMotion,spectralFields,advanceDisplay,packDisplay,smoothSnapshots,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
+ return {request,sample,sampleChannel,sampleMotion,spectralFields,advanceDisplay,packDisplay,smoothSnapshots,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
   get validationFrames(){return verifiedFrames;},get rms(){return rms;},
   get peak(){return peak;},get imaginaryLeak(){return imaginaryLeak;},
   get frameCount(){return frameCount;},get failures(){return failures;},

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.8 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.9 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.8</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.9</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -6011,7 +6011,7 @@ function recordWaterEntry(x,z,normalSpeed,area,t){
  entryCooldown=.13;entryCount++;entryEnergy=energy;
  const e={x,z,energy,age:0,speed:normalSpeed,fx:-Math.sin(boatHeading),fz:-Math.cos(boatHeading)};
  entryEvents.push(e);if(entryEvents.length>12)entryEvents.shift();
- entryAirQueue.push({...e});if(entryAirQueue.length>12)entryAirQueue.shift();
+ if(!depositUnifiedWhitewater(x,z,energy,e.fx,e.fz,'hull')){entryAirQueue.push({...e});if(entryAirQueue.length>12)entryAirQueue.shift();}
  if(foamStrength>.01){
   for(let j=0;j<Math.ceil(10+energy*22);j++){
    const a=j*2.399963,r=.22+.42*bubbleHash(j+entryCount*13);
@@ -6107,7 +6107,7 @@ function emitHullImpact(x,z,y,nx,nz,energy,t){
    waterY:NaN,waterTime:-100,life:kind===0?1.35:1.7,energy,hullImpact:true});
  }
  spawnFoamParcel(x+nx*.15,z+nz*.15,Math.min(1,energy)*foamStrength,nx*.35,nz*.35);
- if(entryAirQueue.length<12)entryAirQueue.push({x:x+nx*.24,z:z+nz*.24,energy:Math.min(1,energy)*.32,age:0});
+ if(!depositUnifiedWhitewater(x+nx*.24,z+nz*.24,Math.min(1,energy)*.45,nx,nz,'hull')&&entryAirQueue.length<12)entryAirQueue.push({x:x+nx*.24,z:z+nz*.24,energy:Math.min(1,energy)*.32,age:0});
  return true;
 }
 function updateHullImpactSplashes(dt,t){
@@ -7048,6 +7048,12 @@ function sharedFoamFlow(x,z,t,out){
 // Persistent finite-core vortex pairs. Centers remain world anchored.
 // Lamb-Oseen-like rotation, bounded radius and exponential circulation loss.
 const turbulentWhitewaterEnabled=!new URLSearchParams(location.search).has('legacyWhitewater');
+const sharedShoreWhitewater=!new URLSearchParams(location.search).has('separateWhitewater');
+function depositUnifiedWhitewater(x,z,energy,fx,fz,type){
+ if(!sharedShoreWhitewater||foamStrength<.01||!Number.isFinite(x+z+energy+fx+fz)||energy<.025)return false;
+ const e={x,z,energy:Math.min(1,energy),fx,fz,age:0,plunge:type==='breaker',unified:true,type};
+ if(entryAirQueue.length>=12)entryAirQueue.shift();entryAirQueue.push(e);return true;
+}
 const foamVortices=[],vortexScratch={x:0,z:0,air:0,height:0,sx:0,sz:0,core:0};
 let vortexShed=0,vortexWaveShed=0,vortexSeed=0;
 // Seed finite-core counter-rotating eddies only when a crest actually impacts.
@@ -7618,7 +7624,7 @@ function advanceFoamDensity(dt,t){
    for(let k=0;k<FOAM_LAYERS;k++){
     const p=k*FOAM_PLANE+j*FOAM_GRID+i,profile=e.plunge?Math.exp(-((k-(1.2+e.energy*2))**2)/2.7):Math.exp(-((k-1.5)**2)/3.5);
     airNext[p]=Math.min(.85,airNext[p]+weight*profile);if(gpuTurbulence)turbulenceForcing[p*12+11]+=weight*profile;if(turbulenceEnabled){const impulse=weight*profile*2;turbulenceNext[p]=Math.min(3,turbulenceNext[p]+impulse);if(gpuTurbulence)turbulenceForcing[p*12+3]+=impulse;}
-    foamNext[p]=Math.min(1,foamNext[p]+weight*profile*.25);if(k===0)breakerNext[j*FOAM_GRID+i]=Math.min(1,breakerNext[j*FOAM_GRID+i]+weight*.8);
+    foamNext[p]=Math.min(1,foamNext[p]+weight*profile*(e.unified?.40:.25));if(k===0){const q=j*FOAM_GRID+i;breakerNext[q]=Math.min(1,breakerNext[q]+weight*(e.unified?1.25:.8));if(e.unified)shearNext[q]=Math.min(1,shearNext[q]+weight*.25);}
    }
   }
  }
@@ -8587,7 +8593,7 @@ function updatePlunges(dt,t){
     if(p.coastal&&shoreHydro) transferCoastalCollapse(x,z,p);
     const impactSpeed=Math.max(0,9.81*flight-Math.sqrt(9.81*p.height)*.48);
     const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed+(naturalBreakers?.12*(p.spill??0)*p.height:0)+(p.coastal?.22*(p.drive||0):0)),age:0,fx:p.fx,fz:p.fz,plunge:true};
-    entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);
+    entryEvents.push(e);if(!depositUnifiedWhitewater(x,z,e.energy,e.fx,e.fz,'breaker'))entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);
     if(turbulentWhitewaterEnabled&&!p.coastal){seedCollapseEddies(e);returnBreakerMomentum(x,z,p.fx*travelSpeed,-impactSpeed,p.fz*travelSpeed,e.energy*.65,t);}
     const sprayCount=turbulentWhitewaterEnabled&&!p.coastal?(simTier===2?5:7):4;
     for(let n=0;n<sprayCount;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
@@ -10310,6 +10316,16 @@ function animateWaves(t){
    arr[i]=wx-cx;arr[i+1]=Math.min(waterY,ground-.008);arr[i+2]=wz-cz;deformationWeights[i/3]=0;smoothWaterNormal(nearNormals,i,0,0);
    oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);continue;
   }
+  // Reuse the coastal optical column's foam channel without changing its depth.
+  if(sharedShoreWhitewater&&interfaceData&&foamFieldReady&&breakingMode==='advanced'&&foamStrength>.01){
+   const support=oceanFoamSupport(wx,wz)*(1-bore.weight);
+   if(support>.001){foamStencil(wx,wz,opticalStencil);const young=foamAtStencil(opticalStencil,0,breakerFilm),old=foamAtStencil(opticalStencil,0,shearFilm),density=foamAtStencil(opticalStencil,0),air=foamAtStencil(opticalStencil,0,entrainedAir);
+    const hx=wx-bx,hz=wz-bz,c=Math.cos(boatHeading),sn=Math.sin(boatHeading),inside=hullFootprint(c*hx-sn*hz,sn*hx+c*hz,.02);
+    const mass=inside?0:Math.min(.82,Math.max(0,young*.85+old*.48+density*.38+air*.25-.035)*foamStrength*support);
+    const q=i/3*2;interfaceData[q+1]=Math.max(interfaceData[q+1],mass);
+    if(foamFlowData&&mass>.015){foamFlowData[q]=Math.max(-2,Math.min(2,foamAtStencil(opticalStencil,0,foamDriftX)));foamFlowData[q+1]=Math.max(-2,Math.min(2,foamAtStencil(opticalStencil,0,foamDriftZ)));}
+   }
+  }
   const fade=oceanFieldSupport(wx,wz,36,4);
   if(fade<=0){arr[i]=wx-cx;arr[i+1]=waterY;arr[i+2]=wz-cz;const folded=hasCoastalPlunge&&deformConnectedCrest(x,z,arr,i,0);if(folded)crestVertices++;smoothWaterNormal(nearNormals,i,wave.slopeX,wave.slopeZ);oceanSpectralTint(wx,wz,waterY,wave.slopeX,wave.slopeZ,nearColorData,i);applyUnifiedCoastalFoam(wx,wz,t,bore,nearColorData,i);deformationWeights[i/3]=folded?.72:0;continue;}
   arr[i]=wx-cx;arr[i+2]=wz-cz;
@@ -11628,7 +11644,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.8 volumetric fallback: '+volumeMarchFault);
+ status('28.47.9 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11960,6 +11976,9 @@ async function init3D(forceWebGL=false){
     nearWater.userData.opticsPath='Live tropical composite'+(opticsDebugMode!=='normal'?' · diagnostic '+opticsDebugMode:'')+(hideOpticsOverlays?' · overlays hidden':'');
     const original=nearWater.material;
     const debugHidden=[];
+    // In the live composite the same surface now shades coastal and local foam.
+    // Keep the physical-material overlay available for fallback/underwater views.
+    if(sharedShoreWhitewater&&foamSkin?.visible){debugHidden.push(foamSkin);foamSkin.visible=false;}
     if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
@@ -12069,4 +12088,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.8 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.9 -->

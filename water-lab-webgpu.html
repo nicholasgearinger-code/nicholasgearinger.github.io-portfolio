@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.15 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.16 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.15</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.16</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7524,6 +7524,10 @@ function advanceFoamDensity(dt,t){
   const x=ox+i*FOAM_STEP,z=oz+j*FOAM_STEP,p=j*FOAM_GRID+i;
   sharedFoamFlow(x,z,t,flowReadScratch);
   const vx=flowReadScratch.x,vz=flowReadScratch.z;
+  // sharedFoamFlow samples the coastal bore into coastalFlowSample.
+  const coast=coastalFlowSample,coastWeight=sharedShoreWhitewater?coast.weight:0;
+  const coastFilm=coastWeight*Math.min(1,coast.foam*(.38+.32*Math.min(1,Math.hypot(vx,vz)))+coast.roller*.45);
+  const coastAir=coastWeight*Math.min(.65,coast.air*.45+coast.roller*.32)*Math.min(1,coast.depth/.18);
   const w=waveField(x,z,t,foamWaveScratch);
   const crest=Math.max(0,Math.min(1,(w.height-.42)/.85));
   const steep=Math.max(0,Math.min(1,(Math.hypot(w.slopeX,w.slopeZ)-.15)/.30));
@@ -7534,7 +7538,7 @@ function advanceFoamDensity(dt,t){
   const returnedAir=coupledBreakerOcean&&breakerReturnPackets.length?sampleBreakerReturns(x,z,t,breakerReturnSample).air:0;
   const breaker=naturalWaveWhitewater?Math.max(0,Math.min(1,(Math.max(steep*.72,compression)-.24)/.76))*crest:crest;
   const collapseBoost=turbulentWhitewaterEnabled&&w.shoreDistance>65?Math.min(.65,crestSource*.65+returnedAir*.8):0;
-  const waveAir=collapseBoost+(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*Math.min(.85,whitecapIntensity)*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*Math.min(.85,whitecapIntensity)*breakingIntensity:0)+returnedAir;
+  const waveAir=coastAir+collapseBoost+(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*Math.min(.85,whitecapIntensity)*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*Math.min(.85,whitecapIntensity)*breakingIntensity:0)+returnedAir;
   const dx=x-boat.position.x,dz=z-boat.position.z,along=dx*fx+dz*fz,side=dx*fz-dz*fx;
   const trailing=Math.max(0,-along-1.15),wakeWidth=.32+trailing*.23;
   const stern=Math.exp(-((along+2.25)*(along+2.25)*.24+Math.pow(Math.abs(side)-wakeWidth,2)*4.2))*(.35+.65*Math.min(1,trailing));
@@ -7543,14 +7547,15 @@ function advanceFoamDensity(dt,t){
   const churn=boatAir*(.20+.80*wwNoise(along*1.3,side*3.4,151));
   const wakeFlow=Math.min(1,boatAir*.6);
   const vortexData=evaluateVortices(x,z,vortexScratch),vortexAir=vortexData.air,vortexCore=vortexData.core;
-  const activity=Math.min(1,waveAir+boatAir+vortexAir+crestSource+obstacleSource);
+  const activity=Math.min(1,waveAir+boatAir+vortexAir+crestSource+obstacleSource+coastFilm);
   const hasStrain=turbulenceEnabled&&activity>.035&&flowReady;
   foamGradient.a=foamGradient.b=foamGradient.spin=0;
   const localStrain=hasStrain?foamStrain(x,z):0;
   for(let k=0;k<FOAM_LAYERS;k++){
    const gpu=sampleFluid3(x,w.height-k*FOAM_DZ,z,flowReadScratch);
    const swirlMix=(gpu?.45:.25)+(turbulentWhitewaterEnabled?Math.min(.48,vortexAir*.72)*Math.exp(-k*.12):0);
-   const sx=x-((gpu?flowReadScratch.x:vx)+vortexData.x*swirlMix)*step*(1-k*.07),sz=z-((gpu?flowReadScratch.z:vz)+vortexData.z*swirlMix)*step*(1-k*.07);
+   const shoreTransport=k===0&&coastWeight>.15;
+   const sx=x-((gpu&&!shoreTransport?flowReadScratch.x:vx)+vortexData.x*swirlMix)*step*(1-k*.07),sz=z-((gpu&&!shoreTransport?flowReadScratch.z:vz)+vortexData.z*swirlMix)*step*(1-k*.07);
    // The validated resident path needs no duplicate subsurface density evolution.
    // Surface film topology still consumes CPU data and is retained below.
    if(gpuDeepOnly&&k>0){
@@ -7605,7 +7610,7 @@ function advanceFoamDensity(dt,t){
     // Transport material coordinates with the density; do not scroll a texture in time.
     foamDriftNextX[p]=Math.max(-8,Math.min(8,(foamLayer(sx,sz,0,foamDriftX)+x-sx)*.995));
     foamDriftNextZ[p]=Math.max(-8,Math.min(8,(foamLayer(sx,sz,0,foamDriftZ)+z-sz)*.995));
-    const hit=waveAir*.85+churn*.52+crestSource*2.8+obstacleSource*3.0;
+    const hit=waveAir*.85+churn*.52+crestSource*2.8+obstacleSource*3.0+coastFilm*1.4;
     const strain=Math.min(2,(young+shear>.07&&flowReady?(hasStrain?localStrain:foamStrain(x,z)):0)+energy*.32);
     if(young+shear+here+hit>.035){
      const A=foamLayer(sx,sz,0,foamDefA),B=foamLayer(sx,sz,0,foamDefB),R=foamLayer(sx,sz,0,foamDefR);
@@ -10285,6 +10290,7 @@ function applyShallowBottomReturn(x,z,t,b,out,i){
  const r=.88*grain*light*Math.exp(-path*.20),g=.82*grain*light*Math.exp(-path*.080),blue=.66*grain*light*Math.exp(-path*.040);
  out[i]+=(r-out[i])*w;out[i+1]+=(g-out[i+1])*w;out[i+2]+=(blue-out[i+2])*w;
 }
+function sharedFoamSkinCoverage(x,z){return sharedShoreWhitewater&&foamSkin?.visible&&foamSkin.material?.userData?.gpuFoamSkin?oceanFoamSupport(x,z):0;}
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  applyShallowBottomReturn(x,z,t,b,out,i);
  if(b.weight<=0)return;
@@ -10300,7 +10306,7 @@ function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  const perforation=.28+.72*lace;
  const f=Math.max(0,Math.min(1,b.foam*foamStrength*(naturalWaveWhitewater?1.05:1.0)+swash*1.35+b.roller*.22-grain*(naturalWaveWhitewater?.40-.33*thin:.38)));
  const gas=(1-Math.exp(-b.air*Math.min(.45,b.depth)*3-volume*9))*foamStrength;
- const white=Math.min(.28+.18*thin,1-Math.exp(-f*(1.05+thin*.42)-gas*.14))*b.weight*Math.min(1,b.depth/.0016)*(1-thin*.24*(1-perforation));
+ const white=Math.min(.28+.18*thin,1-Math.exp(-f*(1.05+thin*.42)-gas*.14))*b.weight*Math.min(1,b.depth/.0016)*(1-thin*.24*(1-perforation))*(1-.80*sharedFoamSkinCoverage(x,z));
  out[i]+=(.88-out[i])*white;out[i+1]+=(.94-out[i+1])*white;out[i+2]+=(.96-out[i+2])*white;
 }
 function animateWaves(t){
@@ -10422,7 +10428,7 @@ function animateWaves(t){
    const rawLocalDepth=beach?swashFilmDepth:d+(bore.depth-d)*opticalBlend;
    const edgeSoft=Math.max(0,Math.min(1,(rawLocalDepth-.0015)/.010));
    const localDepth=beach?rawLocalDepth*edgeSoft:rawLocalDepth;
-   if(interfaceData){const thin=Math.max(0,1-localDepth/.18),velocity=Math.min(1,Math.hypot(bore.vx,bore.vz)/.65),activeFront=Math.max(advance,velocity*.75);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.20+.58*thin*(.30+.70*activeFront))+bore.roller*.42+bore.air*.12)*bore.weight*foamStrength*(1-.55*retreat));}
+   if(interfaceData){const thin=Math.max(0,1-localDepth/.18),velocity=Math.min(1,Math.hypot(bore.vx,bore.vz)/.65),activeFront=Math.max(advance,velocity*.75);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.20+.58*thin*(.30+.70*activeFront))+bore.roller*.42+bore.air*.12)*bore.weight*foamStrength*(1-.55*retreat)*(1-.80*sharedFoamSkinCoverage(wx,wz)));}
    if(foamFlowData){foamFlowData[i/3*2]=Math.max(-2,Math.min(2,bore.vx));foamFlowData[i/3*2+1]=Math.max(-2,Math.min(2,bore.vz));}
    const f=Math.max(0,Math.min(1,localDepth/1.65));
    const opacity=.045+.955*(f*f*(3-2*f));
@@ -10463,7 +10469,7 @@ function animateWaves(t){
    if(support>.001){foamStencil(wx,wz,opticalStencil);const young=foamAtStencil(opticalStencil,0,breakerFilm),old=foamAtStencil(opticalStencil,0,shearFilm),density=foamAtStencil(opticalStencil,0),air=foamAtStencil(opticalStencil,0,entrainedAir);
     const hx=wx-bx,hz=wz-bz,c=Math.cos(boatHeading),sn=Math.sin(boatHeading),inside=hullFootprint(c*hx-sn*hz,sn*hx+c*hz,.02);
     // Local film is rendered by the detailed foam skin; the optical surface retains only a subtle aerated-water contribution.
-    const mass=inside?0:Math.min(.28,Math.max(0,young*.26+old*.13+density*.14+air*.18-.045)*foamStrength*support);
+    const mass=inside?0:Math.min(.28,Math.max(0,young*.26+old*.13+density*.14+air*.18-.045)*foamStrength*support*(1-.70*sharedFoamSkinCoverage(wx,wz)));
     const q=i/3*2;interfaceData[q+1]=Math.max(interfaceData[q+1],mass);
     if(foamFlowData&&mass>.015){foamFlowData[q]=Math.max(-2,Math.min(2,foamAtStencil(opticalStencil,0,foamDriftX)));foamFlowData[q+1]=Math.max(-2,Math.min(2,foamAtStencil(opticalStencil,0,foamDriftZ)));}
    }
@@ -11786,7 +11792,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.15 volumetric fallback: '+volumeMarchFault);
+ status('28.48.16 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12120,7 +12126,7 @@ async function init3D(forceWebGL=false){
     const debugHidden=[];
     // In the live composite the same surface now shades coastal and local foam.
     // Keep the physical-material overlay available for fallback/underwater views.
-    if(sharedShoreWhitewater&&foamSkin?.visible){debugHidden.push(foamSkin);foamSkin.visible=false;}
+    // Keep the shared deformable foam skin visible in the normal live composite.
     if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,foamVolumeMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
@@ -12230,4 +12236,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.15 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.16 -->

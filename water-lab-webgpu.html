@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -268,7 +268,7 @@ let createWakeSolver,createGPUFFTOcean;
 try {
  ({createWakeSolver}=await import('./rift/water_lab_wake_solver.js?v=24-0'));
  window.__waterLoading?.progress(5,'Loading FFT ocean module…');
- ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-47-2'));
+ ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-47-3'));
  window.__waterLoading?.progress(7,'Preparing simulation code…');
 } catch(error) {
  window.__waterLoading?.fail('Module loading failed: '+(error?.message||error));
@@ -5129,7 +5129,7 @@ function setupOffshoreGPU(mat,geo){
     const rest=attribute('offshoreBase','vec3');
     const x=rest.x.add(origin.x),z=rest.z.add(origin.y);
     const h=float(0).toVar(),dx=float(0).toVar(),dz=float(0).toVar(),sx=float(0).toVar(),sz=float(0).toVar();
-    const jxx=float(1).toVar(),jzz=float(1).toVar(),jxz=float(0).toVar();
+    const jxx=float(1).toVar(),jzz=float(1).toVar(),jxz=float(0).toVar(),jzx=float(0).toVar();
     const ca=attribute('gpuCoastA','vec4'),cb=attribute('gpuCoastB','vec4');
     const attenuation=ca.z,steep=ca.w;
     // Filter geometry wavelengths below the local radial mesh sampling limit.
@@ -5151,16 +5151,23 @@ function setupOffshoreGPU(mat,geo){
      const shoulder=sharp.sub(.32).mul(1.3).clamp(0,1);
      const lip=shoulder.mul(shoulder).mul(extra.z).mul(steep).mul(a.abs().mul(.12).min(.20)).mul(cs.max(0));
      const lateral=chop.mul(cs).add(lip);dx.addAssign(lateral.mul(w.dirX));dz.addAssign(lateral.mul(w.dirZ));
-     const jac=chop.mul(sn).negate();jxx.addAssign(jac.mul(w.dirX).mul(kx));jzz.addAssign(jac.mul(w.dirZ).mul(kz));jxz.addAssign(jac.mul(w.dirX).mul(kz));
+     const jac=chop.mul(sn).negate();jxx.addAssign(jac.mul(w.dirX).mul(kx));jzz.addAssign(jac.mul(w.dirZ).mul(kz));jxz.addAssign(jac.mul(w.dirX).mul(kz));jzx.addAssign(jac.mul(w.dirZ).mul(kx));
     }
     for(const w of opticalRipples){const phase=x.mul(w.kx).add(z.mul(w.kz)).sub(controls.x.mul(w.omega)).add(w.phase);const a=controls.y.mul(w.amplitude).mul(rippleControl).mul(attenuation).mul(band(Math.hypot(w.kx,w.kz)));h.addAssign(a.mul(phase.sin()));sx.addAssign(a.mul(w.kx).mul(phase.cos()));sz.addAssign(a.mul(w.kz).mul(phase.cos()));}
     const fx=float(0).toVar(),fz=float(0).toVar();
     If(extra.w.greaterThan(.00001),()=>{
-    fx.assign(fftSample(x.add(.72),z).sub(fftSample(x.sub(.72),z)).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
-    fz.assign(fftSample(x,z.add(.72)).sub(fftSample(x,z.sub(.72))).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
+    // Reuse the four height-gradient taps for all horizontal derivatives.
+    const xp=fftPixel(x.add(.72),z).toVar(),xm=fftPixel(x.sub(.72),z).toVar();
+    const zp=fftPixel(x,z.add(.72)).toVar(),zm=fftPixel(x,z.sub(.72)).toVar();
+    fx.assign(fftHeight(xp).sub(fftHeight(xm)).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
+    fz.assign(fftHeight(zp).sub(fftHeight(zm)).div(1.44).mul(extra.w).mul(attenuation).mul(fftBand));
     const center=fftPixel(x,z),gain=extra.w.mul(attenuation).mul(fftBand);
     h.addAssign(fftHeight(center).mul(gain));
-    if(spectralMotionEnabled){const orbit=controls.w.mul(.65).add(.35).mul(gain);dx.addAssign(center.b.mul(255).sub(128).div(63).mul(orbit));dz.addAssign(center.a.mul(255).sub(128).div(63).mul(orbit));}
+    if(spectralMotionEnabled){const orbit=controls.w.mul(.65).add(.35).mul(gain);dx.addAssign(center.b.mul(255).sub(128).div(63).mul(orbit));dz.addAssign(center.a.mul(255).sub(128).div(63).mul(orbit));
+     if(!params.has('legacyJacobian')){const g=orbit.mul(255/(63*1.44));
+      jxx.addAssign(xp.b.sub(xm.b).mul(g));jxz.addAssign(zp.b.sub(zm.b).mul(g));
+      jzx.addAssign(xp.a.sub(xm.a).mul(g));jzz.addAssign(zp.a.sub(zm.a).mul(g));}
+    }
     });
     sx.addAssign(fx);sz.addAssign(fz);
     if(!spectralMotionEnabled)If(controls.w.greaterThan(.005),()=>{dx.subAssign(fx.mul(controls.w).mul(.35));dz.subAssign(fz.mul(controls.w).mul(.35));});
@@ -5173,8 +5180,11 @@ function setupOffshoreGPU(mat,geo){
     const ng=float(1).sub(limit).add(limit.mul(denom.pow(-1.25)));sx.mulAssign(ng);sz.mulAssign(ng);
     const cg=float(1).sub(limit).add(limit.mul(cap.div(.45).min(1)));dx.mulAssign(cg);dz.mulAssign(cg);
     pos.assign(vec3(rest.x.add(dx),h,rest.z.add(dz)));
-    const det=jxx.mul(jzz).sub(jxz.mul(jxz)).max(.35);
-    const nx=jzz.mul(sx).sub(jxz.mul(sz)).div(det),nz=jxx.mul(sz).sub(jxz.mul(sx)).div(det);
+    const det=jxx.mul(jzz).sub(jxz.mul(jzx));
+    // Fade to the height normal near a folded/singular parameterization.
+    const trust=oceanTSL.smoothstep(.20,.65,det),safeDet=det.max(.35);
+    const nx=jzz.mul(sx).sub(jzx.mul(sz)).div(safeDet).mul(trust).add(sx.mul(float(1).sub(trust)));
+    const nz=jxx.mul(sz).sub(jxz.mul(sx)).div(safeDet).mul(trust).add(sz.mul(float(1).sub(trust)));
     const n=vec3(nx.negate(),1,nz.negate()).normalize();normalLocal.assign(n);
 
    });
@@ -5374,6 +5384,7 @@ const waveComponents=[
 // boat's four buoyancy probes aligned with the rendered surface.
 const waveState={height:0,dx:0,dz:0,slopeX:0,slopeZ:0,crest:0,steepness:0};
 const fftMotionScratch={},fftHullMotionScratch={};
+const fftJacobianEnabled=!new URLSearchParams(location.search).has('legacyJacobian');
 // All physical probes and water vertices call the same hybrid wave
 // function. Native WebGPU FFT supplies a time-evolved spectral height
 // field with asynchronous, throttled CPU readback; analytic rolling
@@ -5385,7 +5396,7 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
  const band=k=>1-lod*smoothBand(1.15,2.65,footprint*k);
  const fftBand=1-.85*smoothBand(55,145,meshRadius);
  let velX=0,velY=0,velZ=0;
- let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0,orbitalX=0,orbitalZ=0,curvature=0,phaseSpeedSum=0,crestWeight=0;
+ let elevation=0,dx=0,dz=0,slopeX=0,slopeZ=0,crest=0,steepness=0,jxx=1,jzz=1,jxz=0,jzx=0,orbitalX=0,orbitalZ=0,curvature=0,phaseSpeedSum=0,crestWeight=0;
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const coastal=cachedCoast??coastalWavePhase(x,z,coastalPhaseScratch);
@@ -5413,7 +5424,7 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
   const lateral=chop*cosPhase;
   const derivativeChop=-chop*sinPhase;
   velX+=wave.dirX*chop*wave.omega*sinPhase;velZ+=wave.dirZ*chop*wave.omega*sinPhase;velY-=a*wave.omega*derivative;
-  jxx+=derivativeChop*wave.dirX*kx;jzz+=derivativeChop*wave.dirZ*kz;jxz+=derivativeChop*wave.dirX*kz;
+  jxx+=derivativeChop*wave.dirX*kx;jzz+=derivativeChop*wave.dirZ*kz;jxz+=derivativeChop*wave.dirX*kz;jzx+=derivativeChop*wave.dirZ*kx;
   dx+=wave.dirX*lateral;dz+=wave.dirZ*lateral;
   // The forward curl is restricted to steep, upward-facing wave
   // shoulders. It changes lateral motion only: no additional wave
@@ -5453,6 +5464,11 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
     slopeX+=scale*sx;
     slopeZ+=scale*sz;
     if(!gpuFFT.spectralFields){dx-=waveChop*scale*sx*.35;dz-=waveChop*scale*sz*.35;}
+    else if(fftJacobianEnabled){const g=scale*(.35+.65*waveChop)/(2*d);
+     jxx+=g*(gpuFFT.sampleChannel(x+d,z,2)-gpuFFT.sampleChannel(x-d,z,2));
+     jxz+=g*(gpuFFT.sampleChannel(x,z+d,2)-gpuFFT.sampleChannel(x,z-d,2));
+     jzx+=g*(gpuFFT.sampleChannel(x+d,z,3)-gpuFFT.sampleChannel(x-d,z,3));
+     jzz+=g*(gpuFFT.sampleChannel(x,z+d,3)-gpuFFT.sampleChannel(x,z-d,3));}
    }
   }
  }
@@ -5497,11 +5513,12 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
   const chopGain=1-blend*(1-Math.min(1,cap/.45));
   dx*=chopGain;dz*=chopGain;crest*=chopGain;steepness*=normalGain;
  }
- const det=Math.max(.35,jxx*jzz-jxz*jxz);
- const correctedX=(jzz*slopeX-jxz*slopeZ)/det,correctedZ=(jxx*slopeZ-jxz*slopeX)/det;
+ const rawDet=jxx*jzz-jxz*jzx,det=Math.max(.35,rawDet),trust=smoothBand(.20,.65,rawDet);
+ const correctedX=slopeX+( (jzz*slopeX-jzx*slopeZ)/det-slopeX)*trust;
+ const correctedZ=slopeZ+( (jxx*slopeZ-jxz*slopeX)/det-slopeZ)*trust;
  out.velX=velX;out.velY=velY;out.velZ=velZ;
  out.height=elevation;out.dx=dx;out.dz=dz;out.slopeX=correctedX;out.slopeZ=correctedZ;out.shoreDistance=coastal.distance;
- out.crest=crest;out.steepness=steepness;out.compression=Math.max(0,Math.min(1,1-(jxx*jzz-jxz*jxz)));
+ out.crest=crest;out.steepness=steepness;out.compression=Math.max(0,Math.min(1,1-(jxx*jzz-jxz*jzx)));
  // Bounded kinematic breaking proxy, not a resolved nonlinear spectral solver.
  const c=phaseSpeedSum/Math.max(.001,crestWeight);const ratio=Math.hypot(orbitalX,orbitalZ)/Math.max(.5,c);
  const peak=Math.max(0,Math.min(1,(elevation-.12)/.65));
@@ -11511,7 +11528,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.2 volumetric fallback: '+volumeMarchFault);
+ status('28.47.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11951,4 +11968,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.3 -->

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.5 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.6 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.5</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.6</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -607,7 +607,15 @@ function updateColorProbe(t){
       const displacedColor=texture(colorProbeTarget.texture,refractedUV).rgb;
       const transmittedColor=depthSafeReconstruction?captured.mul(float(1).sub(safeWeight)).add(displacedColor.mul(safeWeight)):displacedColor;
       const lagoonRadiance=vec3(.015,.43,.49).mul(float(1).sub(opticalPath.mul(-.32).exp())).mul(tropicalWeight).mul(.38);
-      const refracted=transmittedColor.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans))).add(lagoonRadiance);
+      // Attenuate resolved seabed contrast at grazing angles and long viewing distances.
+      // This acts on the above-water capture only, not the underwater caustic field.
+      const bottomView=soft(.10,.65,macroView).mul(soft(.06,.48,cosine));
+      const bottomRange=float(1).sub(soft(12,65,positionView.length()));
+      const bottomDetail=bottomView.mul(bottomRange).mul(opticalPath.mul(-.045).exp());
+      const bottomLuma=transmittedColor.dot(vec3(.2126,.7152,.0722));
+      const mutedBottom=transmittedColor.mul(.60).add(vec3(bottomLuma).mul(.40)).mul(.68);
+      const bottomRadiance=mutedBottom.mul(float(1).sub(bottomDetail)).add(transmittedColor.mul(bottomDetail));
+      const refracted=bottomRadiance.mul(trans).add(refinedLiveRadiance?waterRadiance:vec3(.025,.18,.25).mul(vec3(1).sub(trans))).add(lagoonRadiance);
       const rs=ci.sub(ct.mul(1.333)).div(ci.add(ct.mul(1.333)).max(.0001));
       const rp=ci.mul(1.333).sub(ct).div(ci.mul(1.333).add(ct).max(.0001));
       const fresnel=unifiedOpticalComposite?rs.mul(rs).add(rp.mul(rp)).mul(.5).clamp(0,1):float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(cosine).pow(5)));
@@ -659,7 +667,10 @@ function updateColorProbe(t){
        }
        reflectedSky=reflectedSky.mul(float(1).sub(weight)).add(reflection.mul(weight));
       }
-      let opticalColor=refracted.mul(float(1).sub(fresnel)).add(reflectedSky.mul(fresnel).mul(unifiedOpticalComposite?float(1):faceVisibility));
+      // Approximate unresolved grazing-angle facets without changing wave normals.
+      const grazingReflectance=float(1).sub(soft(.06,.48,macroView)).mul(.48);
+      const surfaceReflectance=fresnel.add(float(1).sub(fresnel).mul(grazingReflectance));
+      let opticalColor=refracted.mul(float(1).sub(surfaceReflectance)).add(reflectedSky.mul(surfaceReflectance).mul(unifiedOpticalComposite?float(1):faceVisibility));
       // Small depth-dependent color correction also covers neutral captured sand and sky.
       const lagoonGrade=vec3(.72,1.06,1.04);
       opticalColor=opticalColor.mul(vec3(1).mul(float(1).sub(tropicalWeight.mul(.65))).add(lagoonGrade.mul(tropicalWeight.mul(.65))));
@@ -746,7 +757,7 @@ function updateColorProbe(t){
       const contactFade=soft(.003,.055,filmDepth);
       // Preserve dielectric reflection in the thin-film composite. Use a resolved
       // macro-angle gate as well as facet Fresnel to prevent grazing caustic leakage.
-      const filmView=soft(.08,.52,macroView).mul(float(1).sub(fresnel));
+      const filmView=soft(.12,.65,macroView).mul(float(1).sub(surfaceReflectance));
       const clearFilm=float(1).sub(contactFade).mul(.98).add(filmClear.mul(contactFade).mul(.88)).mul(float(1).sub(foamCoverage.mul(.65))).mul(filmView);
       opticalColor=opticalColor.mul(float(1).sub(clearFilm)).add(captured.mul(clearFilm));
       // Fade the entire composite (including foam and specular) to the exact
@@ -11462,7 +11473,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.5 volumetric fallback: '+volumeMarchFault);
+ status('28.46.6 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11901,4 +11912,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.5 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.6 -->

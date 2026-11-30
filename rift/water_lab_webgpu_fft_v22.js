@@ -3,7 +3,7 @@
 // two radix-2 inverse FFT axes, and keeps its height field resident in storage.
 // Separate GPU device from Three.js: readback currently supplies mesh/boat
 // sampling, until native Three.js WebGPU buffer sharing is implemented.
-export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null,evolvingSpectrum=false}={}){
+export async function createGPUFFTOcean({resolution=64,domain=96,onError=()=>{},sharedDevice=null,evolvingSpectrum=false,smoothSnapshots=false}={}){
  if(!navigator.gpu)throw Error('WebGPU API unavailable');
  const n=resolution|0;
  if(![64,128].includes(n))throw Error('FFT grid must be 64 or 128');
@@ -192,6 +192,23 @@ fn exchange(i:u32,j:u32)->f32{
   if(!disposed){disposed=true;onError('GPU compute device lost: '+info.message);}
  }).catch(()=>{});
 
+ // Shared interpolated display field, advanced once per simulation frame.
+ let display=null,displayStart=null,displayTarget=null,displayFrame=-1,displayTime=0,displayDuration=.10;
+ function advanceDisplay(t){
+  if(!smoothSnapshots||!latest||!Number.isFinite(t))return;
+  if(!display){display=latest.slice();displayStart=display.slice();displayTarget=latest;displayFrame=frameCount;displayTime=t;return;}
+  const alpha=Math.max(0,Math.min(1,(t-displayTime)/displayDuration));
+  for(let i=0;i<display.length;i+=2)display[i]=displayStart[i]+(displayTarget[i]-displayStart[i])*alpha;
+  if(displayFrame!==frameCount){
+   displayStart.set(display);displayTarget=latest;displayFrame=frameCount;
+   displayDuration=Math.max(.065,Math.min(.18,t-displayTime));displayTime=t;
+  }
+ }
+ function packDisplay(p){
+  if(!smoothSnapshots||!display||!latest||p.length!==cells*4)return false;
+  for(let i=0;i<cells;i++){const h=Math.max(-12,Math.min(12,display[i*2]/cells)),v=Math.round((h+12)/24*65535),q=i*4;p[q]=v>>8;p[q+1]=v&255;p[q+2]=0;p[q+3]=255;}
+  return true;
+ }
  let renderTarget=null,packPipeline=null,packBuffer=null,packGroup=null,renderFrames=0,renderFault='',renderPending=false;
  async function attachRenderTexture(texture){
   if(disposed||!texture||texture.format!=='rgba8unorm'||texture.width!==n||texture.height!==n||!(texture.usage&GPUTextureUsage.COPY_DST))return false;
@@ -276,9 +293,10 @@ fn exchange(i:u32,j:u32)->f32{
   if(!latest||!Number.isFinite(x)||!Number.isFinite(z))return 0;
   const u=((x/domain)%1+1)%1*n,v=((z/domain)%1+1)%1*n;
   const ix=Math.floor(u),iy=Math.floor(v),tx=u-ix,ty=v-iy;
-  const a=latest[(iy*n+ix)*2],b=latest[(iy*n+(ix+1)%n)*2];
-  const c=latest[(((iy+1)%n)*n+ix)*2];
-  const d=latest[(((iy+1)%n)*n+(ix+1)%n)*2];
+  const field=smoothSnapshots&&display?display:latest;
+  const a=field[(iy*n+ix)*2],b=field[(iy*n+(ix+1)%n)*2];
+  const c=field[(((iy+1)%n)*n+ix)*2];
+  const d=field[(((iy+1)%n)*n+(ix+1)%n)*2];
   const result=((a+(b-a)*tx)*(1-ty)+(c+(d-c)*tx)*ty)/cells;
   return Number.isFinite(result)?Math.max(-12,Math.min(12,result)):0;
  }
@@ -287,7 +305,7 @@ fn exchange(i:u32,j:u32)->f32{
   for(const uniform of uniforms)uniform.destroy();
   if(!busy)staging.destroy();if(ownsDevice)device.destroy();
  }
- return {request,sample,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
+ return {request,sample,advanceDisplay,packDisplay,smoothSnapshots,dispose,device,shared:!ownsDevice,attachRenderTexture,detachRenderTexture,get renderFrames(){return renderFrames;},get renderFault(){return renderFault;} ,get ready(){return latest!==null&&verifiedFrames>=3;},
   get validationFrames(){return verifiedFrames;},get rms(){return rms;},
   get peak(){return peak;},get imaginaryLeak(){return imaginaryLeak;},
   get frameCount(){return frameCount;},get failures(){return failures;},

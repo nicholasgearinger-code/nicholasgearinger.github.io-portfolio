@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.2 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.3 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.2</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.3</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -8790,31 +8790,37 @@ function updateFoamVolumeGeometry(t){
  }
  bx=foamVolumeAnchorX;bz=foamVolumeAnchorZ;
  const ox=bx-patchRadius,oz=bz-patchRadius;
- const baseY=oceanHeight(bx,bz,t),oy=baseY-(n-1)*h*.45;
+ const baseY=oceanHeight(bx,bz,t),hy=h*.30,oy=-(n-1)*hy*.5;
  if(!foamVolumeField){foamVolumeField=new Float32Array(RC_SIZE);foamVolumeSea=new Float32Array(RC_N*RC_N);}
- foamVolumeField.fill(0);
+ foamVolumeField.fill(0);foamVolumeSea.fill(baseY);
  let ymin=n-1,ymax=0;
  const cs=Math.cos(boatHeading),sn=Math.sin(boatHeading);
- for(let z=1;z<n-1;z++)for(let x=1;x<n-1;x++){
+ for(let z=0;z<n;z++)for(let x=0;x<n;x++){
   const wx=ox+x*h,wz=oz+z*h,dx=wx-boat.position.x,dz=wz-boat.position.z;
   const bore=sampleShoreBore(wx,wz,foamVolumeBore,t);
   const sea=oceanHeight(wx,wz,t),surface=sea+(bore.height-sea)*bore.weight+rcSurfaceOffset(wx,wz);
   foamVolumeSea[z*n+x]=surface;
-  if(hullFootprint(cs*dx-sn*dz,sn*dx+cs*dz,.10)||seabedDepth(wx,wz)<.055)continue;
+  if(x===0||z===0||x===n-1||z===n-1||hullFootprint(cs*dx-sn*dz,sn*dx+cs*dz,.10)||seabedDepth(wx,wz)<.055)continue;
   foamStencil(wx,wz,opticalStencil);
   const young=foamAtStencil(opticalStencil,0,breakerFilm),gas=foamAtStencil(opticalStencil,0,entrainedAir),energy=foamAtStencil(opticalStencil,0,turbulenceField);
   const coast=(bore.roller*.55+bore.air*.45)*bore.weight;
-  const active=Math.max(young*.65+gas*.55,coast)*Math.min(1.2,foamStrength);
-  if(active<.12)continue;
+  const agitation=Math.min(1,Math.max(0,energy));
+  const active=Math.max(young*.70+gas*.28,coast)*Math.min(1.2,foamStrength);
+  if(active<.20)continue;
   const driftX=foamAtStencil(opticalStencil,0,foamDriftX),driftZ=foamAtStencil(opticalStencil,0,foamDriftZ);
-  const noise=wwNoise((wx-driftX)*2.3,(wz-driftZ)*2.3,127);
+  const ax=wx-driftX,az=wz-driftZ;
+  const warp=wwNoise(ax*1.7,az*1.7,127)-.5;
+  const grain=wwNoise(ax*3.0+warp*.65,az*3.0-warp*.65,193);
+  const ridge=1-Math.abs(2*wwNoise(ax*2.1+warp,az*2.1,71)-1);
+  const porous=Math.max(0,Math.min(1,(grain*.65+ridge*.35-.26)*2.3));
   const edge=Math.min(1,x/3,z/3,(n-1-x)/3,(n-1-z)/3);
-  const top=Math.min(.42,Math.max(0,active-.10)*(.48+.16*Math.min(1,energy))*(.70+.60*noise))*edge;
-  if(top<.035)continue;
-  const center=surface+top*.30,ry=.11+top*.70;
-  for(let y=Math.max(1,Math.floor((center-ry-oy)/h));y<=Math.min(n-2,Math.ceil((center+ry-oy)/h));y++){
-   const q=(oy+y*h-center)/ry;
-   foamVolumeField[rcIndex(x,y,z)]=Math.max(0,1-q*q)*Math.min(1,active*2.4)*edge;
+  const density=Math.min(1,active*1.6)*porous*edge*(.65+.35*agitation);
+  if(density<.32)continue;
+  const top=Math.min(.135,Math.max(0,active-.18)*(.10+.13*agitation))*porous;
+  const center=top*.25-.014,ry=.045+top*.70;
+  for(let y=Math.max(1,Math.floor((center-ry-oy)/hy));y<=Math.min(n-2,Math.ceil((center+ry-oy)/hy));y++){
+   const q=(oy+y*hy-center)/ry;
+   foamVolumeField[rcIndex(x,y,z)]=Math.max(0,1-q*q)*density;
    ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
   }
  }
@@ -8823,21 +8829,25 @@ function updateFoamVolumeGeometry(t){
   const geo=new THREE.BufferGeometry();
   for(const key of ['position','normal','color'])geo.setAttribute(key,new THREE.BufferAttribute(new Float32Array(foamVolumeLimit*3),3).setUsage(THREE.DynamicDrawUsage));
   geo.setDrawRange(0,0);
-  const mat=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.86,metalness:0,side:THREE.DoubleSide});
+  const mat=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.69,metalness:0,transparent:true,opacity:.72,depthWrite:false,side:THREE.FrontSide});
   foamVolumeMesh=new THREE.Mesh(geo,mat);foamVolumeMesh.frustumCulled=false;scene.add(foamVolumeMesh);
  }
  const geo=foamVolumeMesh.geometry,pos=geo.attributes.position.array,norm=geo.attributes.normal.array,col=geo.attributes.color.array;
  let count=0;
  const at=(x,y,z)=>foamVolumeField[rcIndex(Math.max(0,Math.min(n-1,x)),Math.max(0,Math.min(n-1,y)),Math.max(0,Math.min(n-1,z)))];
- rcExtract(foamVolumeField,.48,(a,b,c)=>{
+ const seaAt=(u,v)=>{u=Math.max(0,Math.min(n-1,u));v=Math.max(0,Math.min(n-1,v));const x=Math.min(n-2,Math.floor(u)),z=Math.min(n-2,Math.floor(v)),a=u-x,b=v-z;return (foamVolumeSea[z*n+x]*(1-a)+foamVolumeSea[z*n+x+1]*a)*(1-b)+(foamVolumeSea[(z+1)*n+x]*(1-a)+foamVolumeSea[(z+1)*n+x+1]*a)*b;};
+ rcExtract(foamVolumeField,.32,(a,b,c)=>{
   if(count+3>foamVolumeLimit)return;
   for(const p of [a,b,c]){
    const i=count++*3,x=Math.round(p[0]/h),y=Math.round(p[1]/h),z=Math.round(p[2]/h);
    const gx=p[0]/h,gy=p[1]/h,gz=p[2]/h;
    const sample=(u,v,w)=>{const ix=Math.floor(u),iy=Math.floor(v),iz=Math.floor(w),fx=u-ix,fy=v-iy,fz=w-iz;let a=0;for(let k=0;k<2;k++)for(let j=0;j<2;j++)for(let l=0;l<2;l++)a+=at(ix+l,iy+j,iz+k)*(l?fx:1-fx)*(j?fy:1-fy)*(k?fz:1-fz);return a;};
-   const nx=sample(gx-1,gy,gz)-sample(gx+1,gy,gz),ny=sample(gx,gy-1,gz)-sample(gx,gy+1,gz),nz=sample(gx,gy,gz-1)-sample(gx,gy,gz+1),len=Math.hypot(nx,ny,nz)||1;
-   pos[i]=ox+p[0];pos[i+1]=oy+p[1];pos[i+2]=oz+p[2];norm[i]=nx/len;norm[i+1]=ny/len;norm[i+2]=nz/len;
-   const relief=Math.max(0,Math.min(1,(oy+p[1]-(foamVolumeSea[z*n+x]??baseY))/.30)),shade=.68+.23*relief;
+   const ny=(sample(gx,gy-1,gz)-sample(gx,gy+1,gz))*h/hy;
+   const nx=sample(gx-1,gy,gz)-sample(gx+1,gy,gz)-ny*(seaAt(gx+1,gz)-seaAt(gx-1,gz))/(2*h);
+   const nz=sample(gx,gy,gz-1)-sample(gx,gy,gz+1)-ny*(seaAt(gx,gz+1)-seaAt(gx,gz-1))/(2*h),len=Math.hypot(nx,ny,nz)||1;
+   const reliefY=oy+gy*hy;
+   pos[i]=ox+p[0];pos[i+1]=seaAt(gx,gz)+reliefY;pos[i+2]=oz+p[2];norm[i]=nx/len;norm[i+1]=ny/len;norm[i+2]=nz/len;
+   const relief=Math.max(0,Math.min(1,reliefY/.10)),shade=.50+.29*relief;
    col[i]=shade;col[i+1]=Math.min(1,shade+.055);col[i+2]=Math.min(1,shade+.075);
   }
  },[0,n-1,Math.max(0,ymin-1),Math.min(n-1,ymax+1),0,n-1]);
@@ -11733,7 +11743,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.2 volumetric fallback: '+volumeMarchFault);
+ status('28.48.3 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12177,4 +12187,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.2 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.3 -->

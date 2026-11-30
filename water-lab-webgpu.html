@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.44.7 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.44.8 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.8</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -10041,13 +10041,18 @@ function animateWaves(t){
   // Sub-centimeter visual contact reconstruction, gated by existing wet film.
   const fringe=Math.max(0,1-Math.abs(bore.depth-.018)/.018);
   const phase=t*.55-bore.vz*1.35-bore.vx*.45;
-  const tongue=(.009*Math.sin(wx*.22+phase)+.005*Math.sin(wx*.67-phase*1.8)+.003*Math.sin(wx*1.65+wz*.38-phase*2.4))*fringe*(.25+.75*advance)*(1-.55*retreat);
+  const tongue=(.015*Math.sin(wx*.22+phase)+.008*Math.sin(wx*.67-phase*1.8)+.004*Math.sin(wx*1.65+wz*.38-phase*2.4))*fringe*(.25+.75*advance)*(1-.55*retreat);
   const swashContactDepth=Math.max(0,bore.depth+(beach?tongue:0));
+  // Rounded contact wedge reconstructed only inside the existing wet footprint.
+  const contactGate=Math.max(0,Math.min(1,swashContactDepth/.014));
+  const lipBand=Math.max(0,1-Math.abs(swashContactDepth-.018)/.018);
+  const swashLip=beach?lipBand*lipBand*(3-2*lipBand)*contactGate*(.006+.012*advance)*(1-.75*retreat):0;
+  const swashFilmDepth=swashContactDepth*(1-.22*retreat*lipBand)+swashLip;
   if(film&&(liveOpticsTest||waterNearMaterial?.userData.shoreFilm||waterNearMaterial?.userData.shoreTransmission)){
    const d=Math.max(0,seabedDepth(wx,wz)+wave.height);
    const beachT=beach?Math.max(0,Math.min(1,(20.18-(wz-coast))/3)):0;
    const opticalBlend=Math.max(bore.weight,beachT*beachT*(3-2*beachT));
-   const rawLocalDepth=beach?swashContactDepth:d+(bore.depth-d)*opticalBlend;
+   const rawLocalDepth=beach?swashFilmDepth:d+(bore.depth-d)*opticalBlend;
    const edgeSoft=Math.max(0,Math.min(1,(rawLocalDepth-.0015)/.010));
    const localDepth=beach?rawLocalDepth*edgeSoft:rawLocalDepth;
    if(interfaceData){const thin=Math.max(0,1-localDepth/.18),velocity=Math.min(1,Math.hypot(bore.vx,bore.vz)/.65),activeFront=Math.max(advance,velocity*.75);interfaceData[i/3*2]=Math.max(0,localDepth);interfaceData[i/3*2+1]=Math.min(.82,(bore.foam*(.26+.78*thin*(.30+.70*activeFront))+bore.roller*.78+bore.air*.18)*bore.weight*foamStrength*(1-.55*retreat));}
@@ -10067,14 +10072,13 @@ function animateWaves(t){
    const swashBlend=swashT*swashT*(3-2*swashT);
    // Continuous signed contact height: taper dry vertices without snapping the front.
    const contactDepth=swashContactDepth;
-   const contact=Math.max(0,Math.min(1,contactDepth/.035));
-   const edgeFade=Math.max(0,Math.min(1,(contactDepth-.0015)/.012));
-   const wetSurface=ground+contactDepth*edgeFade-.006;
+   const contact=Math.max(0,Math.min(1,contactDepth/.055));
+   const wetSurface=ground+swashFilmDepth-.0025;
    const contactBlend=Math.max(swashBlend,1-contact*contact*(3-2*contact));
    waterY+=(wetSurface-waterY)*contactBlend;
-   const bury=Math.max(0,Math.min(1,(.010-contactDepth)/.008));
+   const bury=Math.max(0,Math.min(1,(.008-contactDepth)/.007));
    const burySmooth=bury*bury*(3-2*bury);
-   waterY+=(Math.min(waterY,ground-.018)-waterY)*burySmooth;
+   waterY+=(Math.min(waterY,ground-.012)-waterY)*burySmooth;
   }
   const levelDelta=bore.height-wave.height;
   wave.slopeX+=(bore.sx-wave.slopeX)*bore.weight+levelDelta*bore.weightX;
@@ -11397,7 +11401,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.44.7 volumetric fallback: '+volumeMarchFault);
+ status('28.44.8 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11834,4 +11838,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.44.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.44.8 -->

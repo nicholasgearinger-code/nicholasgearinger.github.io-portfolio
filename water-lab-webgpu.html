@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.0 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.1 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.0</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.1</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -8760,6 +8760,7 @@ function spawnFoamParcel(x,z,strength,vx=0,vz=0){
 // remains responsible for thin foam; only dense, energetic water rises above it.
 const foamGeometryEnabled=!new URLSearchParams(location.search).has('flatWhitewater');
 let foamVolumeMesh=null,foamVolumeLast=-100,foamVolumeTriangles=0;
+let foamVolumeAnchorX=NaN,foamVolumeAnchorZ=NaN;
 const foamVolumeField=new Float32Array(RC_SIZE),foamVolumeSea=new Float32Array(RC_N*RC_N);
 const foamVolumeLimit=12000,foamVolumeBore={};
 function updateFoamVolumeGeometry(t){
@@ -8780,7 +8781,15 @@ function updateFoamVolumeGeometry(t){
   if(score>best){best=score;bx=x;bz=z;}
  }
  if(best<=.10){if(foamVolumeMesh)foamVolumeMesh.visible=false;foamVolumeTriangles=0;return;}
- const n=RC_N,h=RC_H,ox=bx-(n-1)*h*.5,oz=bz-(n-1)*h*.5;
+ const n=RC_N,h=RC_H;
+ // Retain a world-aligned reconstruction patch while the active foam remains inside it.
+ // This avoids recentering on a different impact every reconstruction tick.
+ const patchRadius=(n-1)*h*.5;
+ if(!Number.isFinite(foamVolumeAnchorX)||Math.abs(bx-foamVolumeAnchorX)>patchRadius*.48||Math.abs(bz-foamVolumeAnchorZ)>patchRadius*.48){
+  foamVolumeAnchorX=Math.round(bx/h)*h;foamVolumeAnchorZ=Math.round(bz/h)*h;
+ }
+ bx=foamVolumeAnchorX;bz=foamVolumeAnchorZ;
+ const ox=bx-patchRadius,oz=bz-patchRadius;
  const baseY=oceanHeight(bx,bz,t),oy=baseY-(n-1)*h*.45;
  foamVolumeField.fill(0);
  let ymin=n-1,ymax=0;
@@ -8823,9 +8832,11 @@ function updateFoamVolumeGeometry(t){
   if(count+3>foamVolumeLimit)return;
   for(const p of [a,b,c]){
    const i=count++*3,x=Math.round(p[0]/h),y=Math.round(p[1]/h),z=Math.round(p[2]/h);
-   const nx=at(x-1,y,z)-at(x+1,y,z),ny=at(x,y-1,z)-at(x,y+1,z),nz=at(x,y,z-1)-at(x,y,z+1),len=Math.hypot(nx,ny,nz)||1;
+   const gx=p[0]/h,gy=p[1]/h,gz=p[2]/h;
+   const sample=(u,v,w)=>{const ix=Math.floor(u),iy=Math.floor(v),iz=Math.floor(w),fx=u-ix,fy=v-iy,fz=w-iz;let a=0;for(let k=0;k<2;k++)for(let j=0;j<2;j++)for(let l=0;l<2;l++)a+=at(ix+l,iy+j,iz+k)*(l?fx:1-fx)*(j?fy:1-fy)*(k?fz:1-fz);return a;};
+   const nx=sample(gx-1,gy,gz)-sample(gx+1,gy,gz),ny=sample(gx,gy-1,gz)-sample(gx,gy+1,gz),nz=sample(gx,gy,gz-1)-sample(gx,gy,gz+1),len=Math.hypot(nx,ny,nz)||1;
    pos[i]=ox+p[0];pos[i+1]=oy+p[1];pos[i+2]=oz+p[2];norm[i]=nx/len;norm[i+1]=ny/len;norm[i+2]=nz/len;
-   const relief=Math.max(0,Math.min(1,(oy+p[1]-(foamVolumeSea[z*n+x]||baseY))/.30)),shade=.68+.23*relief;
+   const relief=Math.max(0,Math.min(1,(oy+p[1]-(foamVolumeSea[z*n+x]??baseY))/.30)),shade=.68+.23*relief;
    col[i]=shade;col[i+1]=Math.min(1,shade+.055);col[i+2]=Math.min(1,shade+.075);
   }
  },[0,n-1,Math.max(0,ymin-1),Math.min(n-1,ymax+1),0,n-1]);
@@ -11721,7 +11732,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.0 volumetric fallback: '+volumeMarchFault);
+ status('28.48.1 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12165,4 +12176,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.0 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.1 -->

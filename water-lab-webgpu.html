@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.7 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.8 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.7</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.8</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7047,21 +7047,33 @@ function sharedFoamFlow(x,z,t,out){
 }
 // Persistent finite-core vortex pairs. Centers remain world anchored.
 // Lamb-Oseen-like rotation, bounded radius and exponential circulation loss.
+const turbulentWhitewaterEnabled=!new URLSearchParams(location.search).has('legacyWhitewater');
 const foamVortices=[],vortexScratch={x:0,z:0,air:0,height:0,sx:0,sz:0,core:0};
 let vortexShed=0,vortexWaveShed=0,vortexSeed=0;
+// Seed finite-core counter-rotating eddies only when a crest actually impacts.
+function seedCollapseEddies(e){
+ if(!turbulentWhitewaterEnabled||e.energy<.08||foamStrength<.01)return;
+ const cap=simTier===2?10:18;
+ for(const side of [-1,1]){
+  if(foamVortices.length>=cap)break;
+  const r=.28+.48*Math.sqrt(e.energy),x=e.x+e.fz*side*r,z=e.z-e.fx*side*r;
+  if(foamVortices.some(v=>(v.x-x)**2+(v.z-z)**2<.16))continue;
+  foamVortices.push({x,z,radius:r,spin:side*(.28+1.05*e.energy),age:0,collapse:true,fx:e.fx,fz:e.fz,drift:.4+.6*e.energy});
+ }
+}
 function evaluateVortices(x,z,out){
  out.x=out.z=out.air=out.height=out.sx=out.sz=out.core=0;
  for(const v of foamVortices){
   const dx=x-v.x,dz=z-v.z,r2=dx*dx+dz*dz,R=v.radius*v.radius;
   if(r2>R*16)continue;
   const q=r2/R,core=Math.exp(-q),outer=Math.exp(-q*.17);
-  const strength=v.spin*Math.exp(-v.age/5.5)*Math.min(1,v.age*4+.12);
+  const strength=v.spin*Math.exp(-v.age/(v.collapse?2.4:5.5))*Math.min(1,v.age*(v.collapse?9:4)+.12);
   const rot=strength*(1-core)/(r2+.025)*outer;
   out.x-=dz*rot;out.z+=dx*rot;
   // Foam entrains around the shear layer, not a solid painted disk.
-  out.air+=Math.min(1,Math.abs(strength)*.6)*Math.exp(-((q-.85)**2)*1.7)*(v.obstacle?.28:.45);
+  out.air+=Math.min(1,Math.abs(strength)*.6)*Math.exp(-((q-.85)**2)*1.7)*(v.collapse?.78:v.obstacle?.28:.45);
   out.core=Math.max(out.core,core*Math.min(1,Math.abs(strength)*.5));
-  const h=(v.obstacle?.065:.045)*strength*strength/(R+.3);
+  const h=(v.collapse?.012:v.obstacle?.065:.045)*strength*strength/(R+.3);
   out.height-=h*core;out.sx+=2*h*dx/R*core;out.sz+=2*h*dz/R*core;
  }
  out.air=Math.min(1,out.air);out.height=Math.max(-.16,out.height);
@@ -7153,10 +7165,10 @@ function advanceVortexCores(step,t){
  for(let i=foamVortices.length-1;i>=0;i--){
   const v=foamVortices[i];v.age+=step;
   sharedFoamFlow(v.x,v.z,t,flowReadScratch);
-  v.x+=(flowReadScratch.x*.65+(v.obstacle?v.fx*v.drift*Math.exp(-v.age*.4):0))*step;v.z+=(flowReadScratch.z*.65+(v.obstacle?v.fz*v.drift*Math.exp(-v.age*.4):0))*step;
+  v.x+=(flowReadScratch.x*.65+((v.obstacle||v.collapse)?v.fx*v.drift*Math.exp(-v.age*(v.collapse?1.2:.4)):0))*step;v.z+=(flowReadScratch.z*.65+((v.obstacle||v.collapse)?v.fz*v.drift*Math.exp(-v.age*(v.collapse?1.2:.4)):0))*step;
   if(v.obstacle&&waterFloor&&underwaterObjects?.visible){for(const o of surfaceFoamObjects){const rx=o.x+waterFloor.position.x,rz=o.z+waterFloor.position.z,dx=v.x-rx,dz=v.z-rz,len=Math.hypot(dx,dz),r=o.r*.95;if(len<r&&len>.001){v.x=rx+dx*r/len;v.z=rz+dz*r/len;}}}
-  v.radius=Math.min(1.9,v.radius+step*.065);
-  if(v.age>9||Math.hypot(v.x-boat.position.x,v.z-boat.position.z)>17)foamVortices.splice(i,1);
+  v.radius=Math.min(v.collapse?1.4:1.9,v.radius+step*(v.collapse?.16:.065));
+  if(v.age>(v.collapse?4.5:9)||Math.hypot(v.x-boat.position.x,v.z-boat.position.z)>17)foamVortices.splice(i,1);
  }
  advanceObstacleVortices(step,t);
  vortexShed+=step;vortexWaveShed+=step;
@@ -7503,7 +7515,8 @@ function advanceFoamDensity(dt,t){
   const obstacleSource=activeObjectFoam.length?objectFoamSource(x,z):0;
   const returnedAir=coupledBreakerOcean&&breakerReturnPackets.length?sampleBreakerReturns(x,z,t,breakerReturnSample).air:0;
   const breaker=naturalWaveWhitewater?Math.max(0,Math.min(1,(Math.max(steep*.72,compression)-.24)/.76))*crest:crest;
-  const waveAir=(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*whitecapIntensity*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*whitecapIntensity*breakingIntensity:0)+returnedAir;
+  const collapseBoost=turbulentWhitewaterEnabled&&w.shoreDistance>65?Math.min(.65,crestSource*.65+returnedAir*.8):0;
+  const waveAir=collapseBoost+(breaker*steep*steep*(offshoreDetail?.75:.30)+compression*compression*(.08+.92*breaker)*(offshoreDetail?1.05:.65))*band*whitecapIntensity*breakingIntensity+crestSource*(offshoreDetail?1.35:.72)+obstacleSource*.80+(crestInstability?w.breakRisk*.95*band*whitecapIntensity*breakingIntensity:0)+returnedAir;
   const dx=x-boat.position.x,dz=z-boat.position.z,along=dx*fx+dz*fz,side=dx*fz-dz*fx;
   const stern=Math.exp(-((along+2.25)*(along+2.25)*.30+side*side*.85));
   const hull=Math.exp(-along*along*.30-Math.pow(Math.abs(side)-.70,2)*4.2);
@@ -7516,7 +7529,7 @@ function advanceFoamDensity(dt,t){
   const localStrain=hasStrain?foamStrain(x,z):0;
   for(let k=0;k<FOAM_LAYERS;k++){
    const gpu=sampleFluid3(x,w.height-k*FOAM_DZ,z,flowReadScratch);
-   const swirlMix=gpu?.45:.25;
+   const swirlMix=(gpu?.45:.25)+(turbulentWhitewaterEnabled?Math.min(.35,vortexAir*.55):0);
    const sx=x-((gpu?flowReadScratch.x:vx)+vortexData.x*swirlMix)*step*(1-k*.07),sz=z-((gpu?flowReadScratch.z:vz)+vortexData.z*swirlMix)*step*(1-k*.07);
    // The validated resident path needs no duplicate subsurface density evolution.
    // Surface film topology still consumes CPU data and is retained below.
@@ -7549,7 +7562,7 @@ function advanceFoamDensity(dt,t){
    const vzGas=vertical+buoyant;
    const gasTransport=gas+(vzGas>=0?gasBelow-gas:gasAbove-gas)*Math.min(.45,Math.abs(vzGas)*step/FOAM_DZ);
    const rise=Math.min(.45,step*Math.max(0,.22+k*.025+coalescence*.30+vertical)/FOAM_DZ);
-   const mixing=step*(.18+.16*Math.min(1,waveAir+boatAir));
+   const mixing=step*(.18+.16*Math.min(1,waveAir+boatAir)+(turbulentWhitewaterEnabled?.16*Math.min(1,collapseBoost+vortexAir):0));
    let d=here+(below-here)*rise+(above+below-2*here)*mixing;
    if(vertical<-.22&&k>0)d+=(above-here)*Math.min(.4,step*(-vertical-.22)/FOAM_DZ);
    if(k===0)d=here+below*rise+(below-here)*mixing;
@@ -8574,7 +8587,10 @@ function updatePlunges(dt,t){
     if(p.coastal&&shoreHydro) transferCoastalCollapse(x,z,p);
     const impactSpeed=Math.max(0,9.81*flight-Math.sqrt(9.81*p.height)*.48);
     const e={x,z,energy:Math.min(.85,.06*impactSpeed*impactSpeed+(naturalBreakers?.12*(p.spill??0)*p.height:0)+(p.coastal?.22*(p.drive||0):0)),age:0,fx:p.fx,fz:p.fz,plunge:true};
-    entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);for(let n=0;n<4;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
+    entryEvents.push(e);entryAirQueue.push({...e});emitPlungeBubbles(e,t);spawnFoamParcel(x,z,Math.min(1,e.energy*1.8)*foamStrength,p.fx*p.speed*.35,p.fz*p.speed*.35);
+    if(turbulentWhitewaterEnabled&&!p.coastal){seedCollapseEddies(e);returnBreakerMomentum(x,z,p.fx*travelSpeed,-impactSpeed,p.fz*travelSpeed,e.energy*.65,t);}
+    const sprayCount=turbulentWhitewaterEnabled&&!p.coastal?(simTier===2?5:7):4;
+    for(let n=0;n<sprayCount;n++)emitWhitewater(x,z,t,e.energy*1.8,p.fx,p.fz);
    }
    if(p.coastal&&foamStrength>.01){const b=sampleShoreBore(p.x,p.z,coastalReconSample);for(let k=0;k<8;k++){const side=(bubbleHash(++coastalAirSeed)-.5)*p.width*.75;seedCoastalAir(p,p.x+p.fz*side,b.height+p.height*.35,p.z-p.fx*side,Math.min(1,.5+p.drive*.5));}}
    p.hit=true;p.impactAge=p.age;
@@ -9842,7 +9858,7 @@ function advanceBreakingFoam(dt,t){
   if(offshore&&field.breakRisk<.14)continue;
   if(offshore&&breakingFoam.some(f=>f.age<.45&&(f.x-x)**2+(f.z-z)**2<.85))continue;
   if(propensity<(offshoreDetail?.075:.095))continue;
-  const life=1.8+1.7*irregular;
+  const life=1.8+1.7*irregular+(turbulentWhitewaterEnabled&&offshore?Math.min(1.2,field.breakRisk*1.6):0);
   // Wind drift + dominant wave direction, not permanent stationary decals.
   const wave=waveComponents[0];
   const flow=.36+.26*sharp;
@@ -11612,7 +11628,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.7 volumetric fallback: '+volumeMarchFault);
+ status('28.47.8 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12053,4 +12069,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.7 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.8 -->

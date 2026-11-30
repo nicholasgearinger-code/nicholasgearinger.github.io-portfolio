@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.47.9 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.0 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.9</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -472,7 +472,7 @@ function updateColorProbe(t){
   const lightShadowAuto=mainSun?.shadow?.autoUpdate;
   try{
    if(liveOpticsTest){if(renderer.shadowMap)renderer.shadowMap.autoUpdate=false;if(mainSun?.shadow)mainSun.shadow.autoUpdate=false;}
-   for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,...coastalLipMeshes])){
+   for(const obj of new Set([water,nearWater,shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,foamVolumeMesh,...coastalLipMeshes])){
     if(obj?.visible){hidden.push(obj);obj.visible=false;}
    }
    // Reuse the existing shadow map instead of toggling lights or rendering shadows twice.
@@ -8756,6 +8756,83 @@ function spawnFoamParcel(x,z,strength,vx=0,vz=0){
  const seed=++parcelSeed,q=bubbleHash(seed+5);
  foamParcels.push({x,z,vx,vz,age:0,life:1.2+2.1*q,strength:Math.min(1,strength),seed,r:.045+.10*bubbleHash(seed+17),surface:NaN,surfaceAt:-100});
 }
+// Local connected aerated-water isosurface. The existing optical film
+// remains responsible for thin foam; only dense, energetic water rises above it.
+const foamGeometryEnabled=!new URLSearchParams(location.search).has('flatWhitewater');
+let foamVolumeMesh=null,foamVolumeLast=-100,foamVolumeTriangles=0;
+const foamVolumeField=new Float32Array(RC_SIZE),foamVolumeSea=new Float32Array(RC_N*RC_N);
+const foamVolumeLimit=12000,foamVolumeBore={};
+function updateFoamVolumeGeometry(t){
+ if(!foamGeometryEnabled||!sharedShoreWhitewater||!boat||!foamFieldReady||breakingMode!=='advanced'||foamStrength<.01){if(foamVolumeMesh)foamVolumeMesh.visible=false;foamVolumeTriangles=0;return;}
+ if(t-foamVolumeLast<(simTier===2?.20:.14))return;
+ foamVolumeLast=t;
+ // Choose the strongest recent real impact, or an energetic wake/crest cell.
+ const actor=walkMode&&player?player:boat;
+ let bx=0,bz=0,best=.10;
+ for(const e of entryEvents){
+  const score=e.energy*Math.exp(-e.age*1.8);
+  if(score>best&&Math.hypot(e.x-actor.position.x,e.z-actor.position.z)<14){best=score;bx=e.x;bz=e.z;}
+ }
+ for(let j=2;j<FOAM_GRID-2;j+=3)for(let i=2;i<FOAM_GRID-2;i+=3){
+  const k=j*FOAM_GRID+i,x=foamOriginX+i*FOAM_STEP,z=foamOriginZ+j*FOAM_STEP;
+  if(Math.hypot(x-actor.position.x,z-actor.position.z)>14)continue;
+  const score=breakerFilm[k]*.50+entrainedAir[k]*.35+Math.min(1,turbulenceField[k])*.15;
+  if(score>best){best=score;bx=x;bz=z;}
+ }
+ if(best<=.10){if(foamVolumeMesh)foamVolumeMesh.visible=false;foamVolumeTriangles=0;return;}
+ const n=RC_N,h=RC_H,ox=bx-(n-1)*h*.5,oz=bz-(n-1)*h*.5;
+ const baseY=oceanHeight(bx,bz,t),oy=baseY-(n-1)*h*.45;
+ foamVolumeField.fill(0);
+ let ymin=n-1,ymax=0;
+ const cs=Math.cos(boatHeading),sn=Math.sin(boatHeading);
+ for(let z=1;z<n-1;z++)for(let x=1;x<n-1;x++){
+  const wx=ox+x*h,wz=oz+z*h,dx=wx-boat.position.x,dz=wz-boat.position.z;
+  const bore=sampleShoreBore(wx,wz,foamVolumeBore,t);
+  const sea=oceanHeight(wx,wz,t),surface=sea+(bore.height-sea)*bore.weight+rcSurfaceOffset(wx,wz);
+  foamVolumeSea[z*n+x]=surface;
+  if(hullFootprint(cs*dx-sn*dz,sn*dx+cs*dz,.10)||seabedDepth(wx,wz)<.055)continue;
+  foamStencil(wx,wz,opticalStencil);
+  const young=foamAtStencil(opticalStencil,0,breakerFilm),gas=foamAtStencil(opticalStencil,0,entrainedAir),energy=foamAtStencil(opticalStencil,0,turbulenceField);
+  const coast=(bore.roller*.55+bore.air*.45)*bore.weight;
+  const active=Math.max(young*.65+gas*.55,coast)*Math.min(1.2,foamStrength);
+  if(active<.12)continue;
+  const driftX=foamAtStencil(opticalStencil,0,foamDriftX),driftZ=foamAtStencil(opticalStencil,0,foamDriftZ);
+  const noise=wwNoise((wx-driftX)*2.3,(wz-driftZ)*2.3,127);
+  const edge=Math.min(1,x/3,z/3,(n-1-x)/3,(n-1-z)/3);
+  const top=Math.min(.42,Math.max(0,active-.10)*(.48+.16*Math.min(1,energy))*(.70+.60*noise))*edge;
+  if(top<.035)continue;
+  const center=surface+top*.30,ry=.11+top*.70;
+  for(let y=Math.max(1,Math.floor((center-ry-oy)/h));y<=Math.min(n-2,Math.ceil((center+ry-oy)/h));y++){
+   const q=(oy+y*h-center)/ry;
+   foamVolumeField[rcIndex(x,y,z)]=Math.max(0,1-q*q)*Math.min(1,active*2.4)*edge;
+   ymin=Math.min(ymin,y);ymax=Math.max(ymax,y);
+  }
+ }
+ if(ymax<ymin){if(foamVolumeMesh)foamVolumeMesh.visible=false;foamVolumeTriangles=0;return;}
+ if(!foamVolumeMesh){
+  const geo=new THREE.BufferGeometry();
+  for(const key of ['position','normal','color'])geo.setAttribute(key,new THREE.BufferAttribute(new Float32Array(foamVolumeLimit*3),3).setUsage(THREE.DynamicDrawUsage));
+  geo.setDrawRange(0,0);
+  const mat=new THREE.MeshStandardMaterial({color:0xffffff,vertexColors:true,roughness:.86,metalness:0,side:THREE.DoubleSide});
+  foamVolumeMesh=new THREE.Mesh(geo,mat);foamVolumeMesh.frustumCulled=false;scene.add(foamVolumeMesh);
+ }
+ const geo=foamVolumeMesh.geometry,pos=geo.attributes.position.array,norm=geo.attributes.normal.array,col=geo.attributes.color.array;
+ let count=0;
+ const at=(x,y,z)=>foamVolumeField[rcIndex(Math.max(0,Math.min(n-1,x)),Math.max(0,Math.min(n-1,y)),Math.max(0,Math.min(n-1,z)))];
+ rcExtract(foamVolumeField,.48,(a,b,c)=>{
+  if(count+3>foamVolumeLimit)return;
+  for(const p of [a,b,c]){
+   const i=count++*3,x=Math.round(p[0]/h),y=Math.round(p[1]/h),z=Math.round(p[2]/h);
+   const nx=at(x-1,y,z)-at(x+1,y,z),ny=at(x,y-1,z)-at(x,y+1,z),nz=at(x,y,z-1)-at(x,y,z+1),len=Math.hypot(nx,ny,nz)||1;
+   pos[i]=ox+p[0];pos[i+1]=oy+p[1];pos[i+2]=oz+p[2];norm[i]=nx/len;norm[i+1]=ny/len;norm[i+2]=nz/len;
+   const relief=Math.max(0,Math.min(1,(oy+p[1]-(foamVolumeSea[z*n+x]||baseY))/.30)),shade=.68+.23*relief;
+   col[i]=shade;col[i+1]=Math.min(1,shade+.055);col[i+2]=Math.min(1,shade+.075);
+  }
+ },[0,n-1,Math.max(0,ymin-1),Math.min(n-1,ymax+1),0,n-1]);
+ geo.setDrawRange(0,count);for(const key of ['position','normal','color'])geo.attributes[key].needsUpdate=true;
+ foamVolumeTriangles=count/3;foamVolumeMesh.visible=count>0;
+}
+
 function updateLiquidFoam(t){
  if(!new URLSearchParams(location.search).has('legacyFoamParcels')||!foamFieldReady||breakingMode!=='advanced'||foamStrength<.01){foamParcels.length=0;liquidFoamLast=-100;if(liquidFoamMesh)liquidFoamMesh.visible=false;return;}
  if(!liquidFoamMesh){liquidFoamMesh=new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,0),new THREE.MeshStandardMaterial({color:0xffffff,roughness:.80,metalness:0}),300);liquidFoamMesh.frustumCulled=false;liquidFoamMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);scene.add(liquidFoamMesh);parcelObject=new THREE.Object3D();parcelColor=new THREE.Color();}
@@ -11644,7 +11721,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.47.9 volumetric fallback: '+volumeMarchFault);
+ status('28.48.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11900,11 +11977,11 @@ async function init3D(forceWebGL=false){
    animateWaves(time);
    profile.geometry+=performance.now()-profileMark;profileMark=performance.now();
    try{updateHullWetness(dt);updateHullSheet(time);}catch(error){if(hullSheet)hullSheet.visible=false;console.warn('Hull sheet update',error);}
-   try{updateFoamSkin(time);updateLiquidFoam(time);updateWhitewater(time);updateVortexFilaments(dt,time);}
+   try{updateFoamSkin(time);updateLiquidFoam(time);updateFoamVolumeGeometry(time);updateWhitewater(time);updateVortexFilaments(dt,time);}
    catch(error){
     $('foamStatus').textContent='Foam error: '+String(error?.message||error);
     if(foamMesh)foamMesh.visible=false;
-    if(foamSkin)foamSkin.visible=false;
+    if(foamSkin)foamSkin.visible=false;if(foamVolumeMesh)foamVolumeMesh.visible=false;
     console.error('Foam update failed',error);
    }
    profile.foam+=performance.now()-profileMark;
@@ -11979,7 +12056,7 @@ async function init3D(forceWebGL=false){
     // In the live composite the same surface now shades coastal and local foam.
     // Keep the physical-material overlay available for fallback/underwater views.
     if(sharedShoreWhitewater&&foamSkin?.visible){debugHidden.push(foamSkin);foamSkin.visible=false;}
-    if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
+    if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,foamVolumeMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
      nearWater.material=refractionProbeMaterial;
@@ -12088,4 +12165,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.47.9 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.0 -->

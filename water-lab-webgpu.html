@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.4 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.5 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.4</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.5</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -368,7 +368,7 @@ const captureColorTest=liveOpticsTest||new URLSearchParams(location.search).has(
 let liveOpticsFault='';
 const opticsDebugMode=new URLSearchParams(location.search).get('opticsDebug')||'normal';
 const hideOpticsOverlays=new URLSearchParams(location.search).has('hideOpticsOverlays');
-let sharedSurfaceSigma=null,liveMicroControls=null,liveCurrentOffset=null;
+let sharedSurfaceSigma=null,liveMicroControls=null,liveCurrentOffset=null,liveWhitecapControls=null;
 const liveMicroEnabled=!new URLSearchParams(location.search).has('noMicroOptics');
 const directionalLiveReflection=!new URLSearchParams(location.search).has('oldSkyReflection');
 const refinedLiveRadiance=!new URLSearchParams(location.search).has('oldRadiance');
@@ -465,6 +465,7 @@ function updateColorProbe(t){
   if(depthProbeClip)depthProbeClip.value.set(camera.near,camera.far);
   if(sharedSurfaceSigma)sharedSurfaceSigma.value.set(...sharedTransportSigma());
   if(liveMicroControls)liveMicroControls.value.set(t,waveHeight*windRipples,surfaceGlitter);
+  if(liveWhitecapControls)liveWhitecapControls.value.set(breakingMode==='off'?0:Math.min(2,whitecapIntensity*foamStrength*breakingIntensity),Math.max(.15,waveHeight));
   if(liveCurrentOffset)liveCurrentOffset.value.set(surfaceCurrent.offsetX,surfaceCurrent.offsetZ);
   const previous=renderer.getRenderTarget(),hidden=[];
   const shadow=mainSun?.castShadow;
@@ -696,7 +697,13 @@ function updateColorProbe(t){
       // Coastal whitewater belongs to the same captured dielectric surface.
       const filmClear=float(1).sub(soft(.025,.22,tropicalDepth));
       // Resolve bubble-film structure inside the same optical surface, not a second mesh.
-      const foamMass=lagoonColumn.y.clamp(0,.82);
+      // Whitecaps on the actual displaced surface, including GPU-only offshore vertices.
+      liveWhitecapControls=oceanTSL.uniform(new THREE.Vector2(breakingMode==='off'?0:Math.min(2,whitecapIntensity*foamStrength*breakingIntensity),Math.max(.15,waveHeight)));
+      const crestHeight=oceanTSL.positionWorld.y.div(liveWhitecapControls.y.max(.15));
+      const crestSlope=float(1).sub(macroNormal.y.abs());
+      const crestBand=soft(.12,.43,crestHeight).mul(soft(.008,.065,crestSlope).mul(.65).add(.35));
+      const offshoreCap=crestBand.mul(soft(.24,.58,crestHeight)).mul(liveWhitecapControls.x).mul(float(1).sub(soft(-.8,-.1,lagoonColumn.x))).clamp(0,.82);
+      const foamMass=lagoonColumn.y.max(offshoreCap).clamp(0,.82);
       const foamPos=oceanTSL.positionWorld.xz;
       const foamClock=liveMicroControls?liveMicroControls.x:float(0);
       const flow=oceanTSL.attribute('shoreFoamFlow','vec2');
@@ -714,7 +721,7 @@ function updateColorProbe(t){
       const freshFoam=soft(.34,.72,foamMass);
       const agedFoam=soft(.10,.38,foamMass);
       const residue=foamMass.mul(.18).mul(laceMask).mul(soft(.05,.45,flow.y));
-      const foamCoverage=freshFoam.mul(1.08).mul(filamentMask).add(agedFoam.mul(.26).mul(laceMask)).add(residue).mul(float(1).sub(fresnel.mul(.22))).mul(soft(.004,.03,tropicalDepth)).clamp(0,.92);
+      const foamCoverage=freshFoam.mul(1.08).mul(filamentMask).add(agedFoam.mul(.26).mul(laceMask)).add(residue).mul(float(1).sub(fresnel.mul(.22))).mul(soft(.004,.03,tropicalDepth).max(soft(.03,.22,offshoreCap))).clamp(0,.92);
       const foamShade=soft(.30,.78,bubbleFilm);
       let foamColor=vec3(.76,.84,.88).mul(float(1).sub(foamShade)).add(vec3(.93,.96,.97).mul(foamShade));
       // Bounded optical-column approximation: keep the validated coverage and
@@ -734,7 +741,8 @@ function updateColorProbe(t){
        const backscatter=vec3(.90,.97,1).mul(forward).mul(density).mul(.045);
        foamColor=shadedBody.add(diffuse).add(rim).add(backscatter).clamp(0,1);
       }
-      const softenedFoamCoverage=foamCoverage.mul(.84).add(foamCoverage.mul(foamCoverage).mul(.16));
+      const capCoverage=soft(.12,.48,offshoreCap).mul(soft(.28,.66,bubbleFilm).mul(.78).add(.12));
+      const softenedFoamCoverage=foamCoverage.mul(.84).add(foamCoverage.mul(foamCoverage).mul(.16)).max(capCoverage).clamp(0,.92);
       opticalColor=opticalColor.mul(float(1).sub(softenedFoamCoverage)).add(foamColor.mul(softenedFoamCoverage));
       if(liveMicroEnabled&&liveMicroControls&&opticalWorldNormal){
        const view=oceanTSL.cameraPosition.sub(oceanTSL.positionWorld).normalize();
@@ -11744,7 +11752,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.4 volumetric fallback: '+volumeMarchFault);
+ status('28.48.5 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12188,4 +12196,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.4 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.5 -->

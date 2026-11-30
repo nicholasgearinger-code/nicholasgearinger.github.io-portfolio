@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.14 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.15 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.14</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.15</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -7616,12 +7616,14 @@ function advanceFoamDensity(dt,t){
      foamDefNextA[p]=a*bound;foamDefNextB[p]=b*bound;foamDefNextR[p]=Math.max(-.8,Math.min(.8,R*keep+step*spin*.5));
     }else{foamDefNextA[p]=foamDefNextB[p]=foamDefNextR[p]=0;}
     if(foamTopologyEnabled){
+     const membraneStress=Math.hypot(foamDefNextA[p],foamDefNextB[p]);
+     const filmStrain=Math.min(2,strain+membraneStress*.65);
      const density=Math.min(1,here+young*.65+shear*.35);
      const neighbors=(foamLayer(sx-FOAM_STEP,sz,0,breakerFilm)+foamLayer(sx+FOAM_STEP,sz,0,breakerFilm)+foamLayer(sx,sz-FOAM_STEP,0,breakerFilm)+foamLayer(sx,sz+FOAM_STEP,0,breakerFilm))*.25;
      const age=foamLayer(sx,sz,0,topoAge),cohesion=foamLayer(sx,sz,0,topoCohesion),rupture=foamLayer(sx,sz,0,topoRupture),thickness=foamLayer(sx,sz,0,topoThickness);
-     if(gpuTurbulence&&turbulenceGPU.topology){const q=p*8;topologyInputs[q]=age;topologyInputs[q+1]=cohesion;topologyInputs[q+2]=rupture;topologyInputs[q+3]=thickness;topologyInputs[q+4]=density;topologyInputs[q+5]=neighbors;topologyInputs[q+6]=strain;topologyInputs[q+7]=hit;}
+     if(gpuTurbulence&&turbulenceGPU.topology){const q=p*8;topologyInputs[q]=age;topologyInputs[q+1]=cohesion;topologyInputs[q+2]=rupture;topologyInputs[q+3]=thickness;topologyInputs[q+4]=density;topologyInputs[q+5]=neighbors;topologyInputs[q+6]=filmStrain;topologyInputs[q+7]=hit;}
      // GPU evolves topology on validated resident steps; retain an advected CPU mirror until readback.
-     const q=gpuFilmTopology?null:evolveFoamTopology(age,cohesion,rupture,thickness,density,neighbors,strain,hit,step,topoScratch);
+     const q=gpuFilmTopology?null:evolveFoamTopology(age,cohesion,rupture,thickness,density,neighbors,filmStrain,hit,step,topoScratch);
      topoAgeNext[p]=q?q.age:age;topoCohesionNext[p]=q?q.cohesion:cohesion;topoRuptureNext[p]=q?q.rupture:rupture;topoThicknessNext[p]=q?q.thickness:thickness;
      const drain=Math.exp(-step*topoAgeNext[p]*(1-topoThicknessNext[p])*.24);d*=drain;if(gpuTurbulence)turbulenceForcing[index*12+10]=drain;
     }
@@ -7916,18 +7918,23 @@ function sampleWhitewaterVolume(x,z,film,cosine,visibility,strength,out){
    const carrier=materialUV.mul(18.84956).sin().mul(.05305);
    const warp=vec2(da.mul(carrier.x).add(db.sub(dr).mul(carrier.y)),db.add(dr).mul(carrier.x).sub(da.mul(carrier.y)));
    const filmUV=materialUV.sub(warp).add(vec2(b.g.sub(.5),b.b.sub(.5)).mul(filmStretch.mul(.045)));
+   const stretchMagnitude=da.mul(da).add(db.mul(db)).sqrt().clamp(0,.72);
+   const drainage=float(1).sub(thickness).mul(b.g);
+   const membraneWidth=thickness.mul(.35).add(fresh.mul(.30)).add(.18).sub(stretchMagnitude.mul(.19)).clamp(.10,.83);
    const cells=texture(foamDetailAlpha,filmUV).g;
    const fineCells=texture(foamDetailAlpha,filmUV.mul(3.73).add(vec2(.17,.39))).g;
-   const coarsening=b.g.mul(.25).add(b.b.mul(.15)).clamp(0,.40);
-   const microCells=cells.mul(float(.66).add(coarsening)).add(fineCells.mul(float(.34).sub(coarsening.mul(.75))));
+   const coarsening=b.g.mul(.25).add(b.b.mul(.12)).add(drainage.mul(.12)).sub(fresh.mul(.10)).clamp(0,.42);
+   const bubbleCoverage=cells.mul(float(.66).add(coarsening)).add(fineCells.mul(float(.34).sub(coarsening)));
+   const membrane=smoothstep(float(.34).sub(membraneWidth.mul(.16)),float(.76).sub(membraneWidth.mul(.21)),bubbleCoverage);
+   const microCells=bubbleCoverage.mul(.48).add(membrane.mul(.52));
    const organic=texture(foamOrganicAtlas,vec2(mx,mz).div(32));
-   const threshold=b.b.mul(.35).add(b.r.mul(.105)).add(b.g.mul(.16)).sub(b.a.mul(.24)).sub(thickness.mul(.14)).add(.25);
-   const repair=b.a.mul(.42).add(fresh.mul(.55)).clamp(0,.82);
+   const threshold=b.b.mul(.35).add(b.r.mul(.105)).add(b.g.mul(.16)).sub(b.a.mul(.24)).sub(thickness.mul(.14)).add(stretchMagnitude.mul(drainage).mul(.20)).add(.25);
+   const repair=b.a.mul(.42).add(fresh.mul(.55)).mul(float(1).sub(stretchMagnitude.mul(.28))).clamp(0,.82);
    const holes=organic.r.mul(.65).add(organic.g.mul(.35)).sub(threshold).mul(5).add(.5).clamp(0,1);
    const fragment=holes.mul(float(1).sub(repair)).add(repair).mul(float(.72).add(packed.max(thickness).mul(.28))).mul(microCells).clamp(.025,1);
    const film=float(1).sub(depth.negate().exp()).mul(active.max(fresh).max(smoothstep(.42,.85,packed)));
    const opticalGas=unifiedWhitewaterSurface?gas.mul(.6).add(subsurface.mul(1.25)).add(entrainment.mul(.45)):gas;
-   const radius=float(.94).sub(fresh.mul(.24)).sub(shear.mul(.13)).add(thickness.mul(.18)).clamp(.55,1.2);
+   const radius=float(.94).sub(fresh.mul(.24)).sub(shear.mul(.13)).add(thickness.mul(.18)).add(coarsening.mul(.28)).clamp(.55,1.2);
    const tau=opticalGas.div(radius).mul(volumetricWhitewater?3.4:2.2).mul(foamShaderControls.x);
    const volume=float(1).sub(tau.negate().exp()).mul(packed.mul(.84).add(.16)).mul(foamShaderControls.y).mul(fade);
    // Approximate direct-light optical path through neighboring aeration.
@@ -11779,7 +11786,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.14 volumetric fallback: '+volumeMarchFault);
+ status('28.48.15 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12223,4 +12230,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.14 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.15 -->

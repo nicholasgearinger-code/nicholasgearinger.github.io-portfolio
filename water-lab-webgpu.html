@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.9 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.47.0 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.9</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.47.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -521,12 +521,12 @@ function updateColorProbe(t){
        const {positionWorld,normalWorld,cameraPosition,cameraViewMatrix,vec4,smoothstep,uniform}=oceanTSL;
        liveMicroControls=uniform(new THREE.Vector3(t,waveHeight*windRipples,surfaceGlitter));
        const base=geometryOpticalNormal(normalWorld),view=cameraPosition.sub(positionWorld).normalize();
-       const footprint=positionView.length().mul(.0025).div(base.dot(view).abs().add(.28));
+       const footprint=positionView.length().mul(.0018).div(base.dot(view).abs().add(.28));
        let sx=float(0),sz=float(0);
        for(const w of opticalMicroRipples){
         const phase=positionWorld.x.mul(w.kx).add(positionWorld.z.mul(w.kz)).sub(liveMicroControls.x.mul(w.omega)).add(w.phase);
         const band=float(1).sub(smoothstep(.35,1.35,footprint.mul(Math.hypot(w.kx,w.kz))));
-        const slope=phase.cos().mul(w.amplitude*(offshoreDetail?2.1:naturalSurfaceOptics?1:depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
+        const slope=phase.cos().mul(w.amplitude*(offshoreDetail?3.2:naturalSurfaceOptics?1:depthSafeReconstruction?1.8:directionalLiveReflection?3:1)).mul(liveMicroControls.y).mul(band);
         unresolvedSlope=unresolvedSlope.add(float(1).sub(band.mul(band)).mul(.5*(w.amplitude*Math.hypot(w.kx,w.kz))**2).mul(liveMicroControls.y.pow(2)));
         sx=sx.sub(slope.mul(w.kx));sz=sz.sub(slope.mul(w.kz));
        }
@@ -728,7 +728,7 @@ function updateColorProbe(t){
         // Bounded GGX microfacet lobe with Smith visibility and dielectric Fresnel.
         const N=opticalWorldNormal.normalize(),L=vec3(16,35,8).normalize();
         const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
-        const rough=float(.095).add(soft(12,85,positionView.length()).mul(.08));
+        const rough=float(.115).add(soft(12,85,positionView.length()).mul(.065));
         const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
         let D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
         if(scaleAwareOptics){
@@ -5134,7 +5134,7 @@ function setupOffshoreGPU(mat,geo){
     const lod=oceanTSL.smoothstep(20,32,radius);
     const band=k=>float(1).sub(oceanTSL.smoothstep(1.15,2.65,footprint.mul(k)).mul(lod));
     const fftBand=float(1).sub(oceanTSL.smoothstep(55,145,radius).mul(.85));
-    const harmonic=controls.z.mul(naturalWaveWhitewater?-.095:.095).mul(steep);
+    const harmonic=controls.z.mul(naturalWaveWhitewater?-.14:.095).mul(steep);
     for(const w of waveComponents){
      const phase=x.add(ca.x).mul(w.kx).add(z.add(ca.y).mul(w.kz)).sub(controls.x.mul(w.omega)).add(w.phase);
      const kx=cb.x.add(1).mul(w.kx).add(cb.y.mul(w.kz)),kz=cb.z.add(1).mul(w.kz).add(cb.y.mul(w.kx));
@@ -5376,7 +5376,7 @@ function waveField(x,z,t,out=waveState,cachedCoast=null,meshRadius=0,angularSpac
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  const analyticWeight=1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0);
  const coastal=cachedCoast??coastalWavePhase(x,z,coastalPhaseScratch);
- const harmonic=crestAsymmetry*.095*coastal.steep, chopScale=1+crestAsymmetry*.12;
+ const harmonic=crestAsymmetry*(naturalWaveWhitewater?.14:.095)*coastal.steep, chopScale=1+crestAsymmetry*.12;
  const shoreAttenuation=shorelineWaveFactor(x,z,coastal.distance);
  const advanced=breakingMode==='advanced',curlEnabled=advanced&&breakingIntensity>.01;
  let phaseIndex=0;const cachedPhase=cachedCoast?.phaseData,framePhase=cachedPhase&&meshPhaseFrame;
@@ -11491,7 +11491,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.9 volumetric fallback: '+volumeMarchFault);
+ status('28.47.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11931,4 +11931,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.9 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.47.0 -->

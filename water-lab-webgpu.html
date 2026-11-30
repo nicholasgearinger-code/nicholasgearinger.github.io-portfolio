@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.44.9 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.45.0 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.44.9</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.45.0</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -4591,7 +4591,10 @@ function stepShoreHydro(t){
   const incidentAmplitude=(incoming.height-farSwell.height)/Math.max(.55,shorelineWaveFactor(x,boundary));
   const gain=Math.min(1.35,Math.pow(3.5/d,.20)*1.05);
   const limit=Math.min(.65,d*.48);
-  const eta=Math.max(-Math.min(.27,d*.42),Math.min(limit,incoming.height*.75+incidentAmplitude*gain*.15+rear.driver*.35));
+  // Long-period wave groups carry the low-frequency momentum needed for swash.
+  // Drive the open boundary, not the rendered shoreline itself.
+  const group=.16*Math.sin(.78*t-.035*x)+.065*Math.sin(1.13*t+.052*x+1.2);
+  const eta=Math.max(-Math.min(.38,d*.55),Math.min(Math.min(.78,d*.62),incoming.height*.75+incidentAmplitude*gain*.24+rear.driver*.65+group));
   a.forcing[c]=eta;
   a.incident[c]=-eta*Math.sqrt(9.81/d);
 
@@ -4709,7 +4712,7 @@ function stepShoreHydro(t){
  for(let c=0;c<SHORE_COLUMNS;c++){
   const base=c*N;let front=20.18-SHORE_INNER,speed=0;
   // Resolve the moving wet/dry contour below cell spacing; ignore isolated numerical films.
-  const wetThreshold=.012;
+  const wetThreshold=.006;
   for(let j=0;j<N;j++){const k=base+j;if(a.solid[k]||a.h[k]<wetThreshold)continue;
    if(j<N-1&&!a.solid[k+1]&&a.h[k+1]<wetThreshold*.65)continue;
    const prev=j>0&&!a.solid[k-1]?a.h[k-1]:0;
@@ -4720,6 +4723,7 @@ function stepShoreHydro(t){
   a.front[c]+=(target-a.front[c])*(1-Math.exp(-elapsed*9));
   a.speed[c]=speed;
  }
+ if(!a.runupReport||t-a.runupReport>2){a.runupReport=t;const center=Math.floor(SHORE_COLUMNS/2);a.runupMin=Math.min(a.runupMin??Infinity,a.front[center]);a.runupMax=Math.max(a.runupMax??-Infinity,a.front[center]);if(new URLSearchParams(location.search).has('swashDebug'))console.info('Swash runup (m)',a.front[center].toFixed(2),'range',a.runupMin.toFixed(2),a.runupMax.toFixed(2),'velocity',a.speed[center].toFixed(2));}
  return a;
 }
 // Bilinear reconstruction of the coastal solver, including the slope
@@ -10059,8 +10063,8 @@ function animateWaves(t){
    const old=a.prevFront||a.front;
    const runup=(old[c]*(1-f)+old[c1]*f)*(1-alpha)+(a.front[c]*(1-f)+a.front[c1]*f)*alpha;
    const signed=wz-coast-(20.18-runup)+tongue*8;
-   const wedge=Math.max(0,signed)*.055;
-   const transition=Math.max(0,Math.min(1,signed/.65));
+   const wedge=Math.max(0,signed)*.085;
+   const transition=Math.max(0,Math.min(1,signed/.38));
    const w=transition*transition*(3-2*transition);
    swashContactDepth=Math.max(0,Math.min(swashContactDepth,wedge)*(1-w)+swashContactDepth*w);
   }
@@ -10089,7 +10093,7 @@ function animateWaves(t){
   if(beach){
    // Terrain intersection follows the actual wet/dry depth. Keep dry
    // vertices just beneath the sand so adjacent wet triangles can run up.
-   const swashT=Math.max(0,Math.min(1,(20.18-(wz-coast))/3));
+   const swashT=Math.max(0,Math.min(1,(20.18-(wz-coast))/1.5));
    const swashBlend=swashT*swashT*(3-2*swashT);
    // Continuous signed contact height: taper dry vertices without snapping the front.
    const contactDepth=swashContactDepth;
@@ -11422,7 +11426,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.44.9 volumetric fallback: '+volumeMarchFault);
+ status('28.45.0 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11859,4 +11863,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.44.9 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.45.0 -->

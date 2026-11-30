@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.46.8 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.46.9 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.8</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.46.9</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -268,7 +268,7 @@ let createWakeSolver,createGPUFFTOcean;
 try {
  ({createWakeSolver}=await import('./rift/water_lab_wake_solver.js?v=24-0'));
  window.__waterLoading?.progress(5,'Loading FFT ocean module…');
- ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-46-8'));
+ ({createGPUFFTOcean}=await import('./rift/water_lab_webgpu_fft_v22.js?v=28-46-9'));
  window.__waterLoading?.progress(7,'Preparing simulation code…');
 } catch(error) {
  window.__waterLoading?.fail('Module loading failed: '+(error?.message||error));
@@ -5238,9 +5238,14 @@ function updateOffshoreGPU(t,cx,cz){
  const hasFFT=fftMix>.0005&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms);
  g.origin.value.set(cx,cz);g.controls.value.set(t,waveHeight,crestAsymmetry,waveChop);g.rippleControl.value=windRipples;
  g.extra.value.set(1-(hasFFT?fftMix*(waveEngine==='fft'?.80:.30):0),crossingSwell,breakingMode==='advanced'&&breakingIntensity>.01?breakingIntensity:0,hasFFT?fftEnergy*waveHeight*fftMix:0);
+ // Use exactly the same interpolated field for GPU displacement and CPU buoyancy.
+ if(hasFFT&&gpuFFT.smoothSnapshots&&gpuFFT.packDisplay(g.fftTex.image.data)){
+  g.fftTex.needsUpdate=true;g.lastFFT=gpuFFT.frameCount;g.lastFFTObject=gpuFFT;
+  return;
+ }
  if(hasFFT&&(g.lastFFT!==gpuFFT.frameCount||g.lastFFTObject!==gpuFFT)){
   if(g.lastFFTObject!==gpuFFT){g.directTried=false;g.directAttached=false;g.directTexture=null;}
-  if(gpuFFT.shared&&!gpuFFT.renderFault&&!g.directTried&&g.fftTex){
+  if(!gpuFFT.smoothSnapshots&&gpuFFT.shared&&!gpuFFT.renderFault&&!g.directTried&&g.fftTex){
    g.directTried=true;
    try{renderer.initTexture(g.fftTex);const native=renderer.backend.get(g.fftTex)?.texture;if(native){g.directTexture=native;gpuFFT.attachRenderTexture(native).then(ok=>{g.directAttached=ok;}).catch(()=>{});}}catch(e){console.warn('FFT direct texture fallback',e);}
   }
@@ -5495,7 +5500,7 @@ async function startFFT(){
  fftMessage('22.0: initializing deterministic 64² spectrum…');
  try{
   const next=await createGPUFFTOcean({
-   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),evolvingSpectrum:!new URLSearchParams(location.search).has('fixedSpectrum'),
+   resolution:64,domain:96,sharedDevice:rendererGPUDevice(),smoothSnapshots:!new URLSearchParams(location.search).has('rawFFT'),evolvingSpectrum:!new URLSearchParams(location.search).has('fixedSpectrum'),
    onError:message=>{
     fftFault=String(message);
     fftMessage('analytic fallback · '+fftFault.slice(0,48));
@@ -11486,7 +11491,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.46.8 volumetric fallback: '+volumeMarchFault);
+ status('28.46.9 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -11701,6 +11706,7 @@ async function init3D(forceWebGL=false){
   clockDelta=dt;
   if(!paused){
    time+=dt;clockTime=time;
+   gpuFFT?.advanceDisplay?.(time);
    const targetFFT=waveEngine!=='analytic'&&gpuFFT?.ready&&!fftFault&&Number.isFinite(gpuFFT.rms)?1:0;
    fftMix+=(targetFFT-fftMix)*Math.min(1,dt*1.75);
    const headingBefore=boatHeading;
@@ -11925,4 +11931,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.46.8 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.46.9 -->

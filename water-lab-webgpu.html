@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.17 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.18 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.17</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.18</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -756,7 +756,8 @@ function updateColorProbe(t){
         // Bounded GGX microfacet lobe with Smith visibility and dielectric Fresnel.
         const N=opticalWorldNormal.normalize(),L=vec3(16,35,8).normalize();
         const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
-        const rough=float(.115).add(soft(12,85,positionView.length()).mul(.065)).add(capillaryActivity.sub(1).mul(.025)).clamp(.085,.22);
+        // Filter narrow solar highlights using the existing unresolved slope energy.
+        const rough=float(.15).add(soft(6,65,positionView.length()).mul(.09)).add(capillaryActivity.sub(1).mul(.018)).clamp(.13,.28);
         const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
         let D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
         if(scaleAwareOptics){
@@ -765,8 +766,8 @@ function updateColorProbe(t){
          const wind=vec3(.82,0,.57).normalize();
          const T=wind.sub(N.mul(wind.dot(N))).normalize();
          const B=N.cross(T).normalize();
-         const alpha=rough.mul(rough).add(unresolvedSlope).sqrt().clamp(.065,.26);
-         const ax=alpha.mul(1.28),ay=alpha.mul(.78);
+         const alpha=rough.pow(4).add(unresolvedSlope.mul(1.45)).add(soft(3,55,positionView.length()).mul(.012)).add(.0049).sqrt().clamp(.075,.30);
+         const ax=alpha.mul(1.18),ay=alpha.mul(.88);
          const q=half.dot(T).div(ax).pow(2).add(half.dot(B).div(ay).pow(2)).add(nh.mul(nh));
          D=float(1).div(ax.mul(ay).mul(Math.PI).mul(q.mul(q)).max(.00001));
         }
@@ -774,7 +775,7 @@ function updateColorProbe(t){
         const G=nv.div(nv.mul(float(1).sub(k)).add(k)).mul(nl.div(nl.mul(float(1).sub(k)).add(k)));
         const F=float(WATER_F0).add(float(1-WATER_F0).mul(float(1).sub(view.dot(half).clamp(0,1)).pow(5)));
         const energy=D.mul(G).mul(F).div(nv.mul(4).max(.04)).mul(liveMicroControls.z.clamp(0,2));
-        solar=scaleAwareOptics?energy.div(energy.mul(1.2).add(1)):energy.min(.65);
+        solar=scaleAwareOptics?energy.div(energy.mul(1.65).add(1)):energy.div(energy.mul(1.5).add(1));
        }
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar).mul(waveVisibility));
       }
@@ -11792,7 +11793,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.17 volumetric fallback: '+volumeMarchFault);
+ status('28.48.18 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12236,4 +12237,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.17 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.18 -->

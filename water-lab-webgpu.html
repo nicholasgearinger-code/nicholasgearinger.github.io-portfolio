@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.20 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.21 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.20</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.21</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -578,7 +578,8 @@ function updateColorProbe(t){
       // cross a foreground edge that was never depth-tested.
       const distanceFade=float(1).sub(soft(12,60,positionView.length()));
       const grazingFade=soft(.12,.48,cosine);
-      const safeWeight=confidence.mul(distanceFade).mul(grazingFade).mul(edgeConfidence);
+      const captureIsolation=new URLSearchParams(location.search).has('rawRefraction');
+      const safeWeight=confidence.mul(distanceFade).mul(grazingFade).mul(edgeConfidence).mul(captureIsolation?1:0);
       const refractedUV=depthSafeReconstruction?candidate:refinedLiveRadiance?screen.add(candidate.sub(screen).mul(confidence)):accepted.select(candidate,screen);
       const refractedZ=depthSafeReconstruction?sceneZ.add(displacedZ.sub(sceneZ).mul(safeWeight)):refinedLiveRadiance?sceneZ.add(displacedZ.sub(sceneZ).mul(confidence)):accepted.select(displacedZ,sceneZ);
       // Apply refraction path correction progressively with the same sample confidence.
@@ -11796,7 +11797,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.20 volumetric fallback: '+volumeMarchFault);
+ status('28.48.21 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12241,4 +12242,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.20 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.21 -->

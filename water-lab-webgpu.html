@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.18 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.19 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.18</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.19</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -447,7 +447,7 @@ function updateColorProbe(t){
   if(!liveOpticsTest&&t-colorProbeLast<.25)return;
   if(liveOpticsTest)colorProbeReady=false;
   camera.updateMatrixWorld(true);
-  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?(unifiedOpticalComposite?480:320):480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?(unifiedOpticalComposite?640:320):480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -569,8 +569,8 @@ function updateColorProbe(t){
       const displacedZ=n.mul(f).div(f.sub(displacedRaw.mul(f.sub(n))).max(.00001));
       const accepted=displacedZ.greaterThan(surfaceZ.add(.04)).and(displacedZ.sub(sceneZ).abs().lessThan(path.mul(.35).add(.25)));
       const soft=oceanTSL.smoothstep;
-      const depthTolerance=path.mul(.18).add(.16);
-      const confidence=soft(.035,.22,displacedZ.sub(surfaceZ)).mul(float(1).sub(soft(depthTolerance.mul(.25),depthTolerance,displacedZ.sub(sceneZ).abs())));
+      const depthTolerance=path.mul(.14).add(.24);
+      const confidence=soft(.06,.40,displacedZ.sub(surfaceZ)).mul(float(1).sub(soft(depthTolerance.mul(.18),depthTolerance,displacedZ.sub(sceneZ).abs())));
       // Reject screen-edge samples gradually instead of stretching the clamped capture.
       const sampleEdge=candidate.min(float(1).sub(candidate));
       const edgeConfidence=soft(.004,.035,sampleEdge.x.min(sampleEdge.y));
@@ -757,7 +757,7 @@ function updateColorProbe(t){
         const N=opticalWorldNormal.normalize(),L=vec3(16,35,8).normalize();
         const nv=N.dot(view).max(.001),nl=N.dot(L).max(0),nh=alignment;
         // Filter narrow solar highlights using the existing unresolved slope energy.
-        const rough=float(.15).add(soft(6,65,positionView.length()).mul(.09)).add(capillaryActivity.sub(1).mul(.018)).clamp(.13,.28);
+        const rough=float(.135).add(soft(8,75,positionView.length()).mul(.075)).add(capillaryActivity.sub(1).mul(.02)).clamp(.11,.25);
         const a2=rough.pow(4),den=nh.mul(nh).mul(a2.sub(1)).add(1);
         let D=a2.div(den.mul(den).mul(Math.PI).max(.000001));
         if(scaleAwareOptics){
@@ -779,7 +779,10 @@ function updateColorProbe(t){
        }
        opticalColor=opticalColor.add(vec3(1,.95,.85).mul(solar).mul(waveVisibility));
       }
-      const coverage=unifiedOpticalComposite?soft(-.025,.045,sceneZ.sub(surfaceZ)):depthSafeReconstruction?soft(-.12,.12,sceneZ.sub(surfaceZ)):soft(-.015,.065,sceneZ.sub(surfaceZ));
+      // Feather the low-resolution depth intersection in view-space metres.
+      const separation=sceneZ.sub(surfaceZ);
+      const edgeWidth=surfaceZ.mul(.009).add(.055).clamp(.055,.38);
+      const coverage=unifiedOpticalComposite?soft(edgeWidth.negate(),edgeWidth.mul(1.5),separation):depthSafeReconstruction?soft(-.12,.12,separation):soft(-.015,.065,separation);
       // The final millimetres of runup reveal the damp sand instead of reflecting an opaque sky veil.
       // Keep the original solved thin-film depth at the wet/dry contact.
       const filmDepth=lagoonColumn.x.greaterThanEqual(0).select(lagoonColumn.x,opticalPath.mul(.55));
@@ -11793,7 +11796,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.18 volumetric fallback: '+volumeMarchFault);
+ status('28.48.19 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12237,4 +12240,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.18 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.19 -->

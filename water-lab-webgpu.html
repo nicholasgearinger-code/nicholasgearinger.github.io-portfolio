@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.22 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.23 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.22</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.23</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -3898,7 +3898,7 @@ function makeWaveTransmissionTexture(){
 }
 function syncWaveTransmissionMaterial(){
  if(!floorCausticMaterial)return;
- const active=waveTransmissionMode==='enhanced'&&
+ const active=!oceanURLParams.has('noReceiverCaustics')&&waveTransmissionMode==='enhanced'&&
    waveTransmissionStrength>.01&&causticMode==='wave'&&
    opticalMode!=='legacy'&&atmospherePreset!=='off'&&
    !!waveTransmissionTexture&&!safeStartup;
@@ -4177,7 +4177,7 @@ function updateCausticLighting(cameraDepth=0){
  if(blockerControls)blockerControls.value.w=causticMode==='wave'&&opticalMode!=='legacy'&&atmospherePreset!=='off'?Math.max(0,Math.min(1,scatteringShadows)):0;
  if(lightControls)lightControls.value.w=lightFrames>0&&!lightFault&&causticGPU===lightGPU?.owner&&causticMode==='wave'&&(unifiedReceiverOptics||underwaterActive)&&opticalMode!=='legacy'&&atmospherePreset!=='off'?1:0;
  if(!floorCausticMaterial)return;
- const enabled=opticalMode!=='legacy'&&atmospherePreset!=='off'&&causticMode!=='off';
+ const enabled=!oceanURLParams.has('noReceiverCaustics')&&opticalMode!=='legacy'&&atmospherePreset!=='off'&&causticMode!=='off';
  const waterPath=Math.max(1,waterDepthAtBoat||6);
  // Wave-mode ray accumulation already attenuates the solar path per texel.
  // Avoid attenuating it again using boat depth, which creates a moving light patch.
@@ -4203,7 +4203,7 @@ function updateCausticLighting(cameraDepth=0){
  // This projection is mapped only onto the sand. Rock UVs do not
  // represent the same world coordinates; avoid a uniform glow on them.
  for(const material of underwaterObjectMaterials)
-  material.emissiveIntensity=causticMode==='wave'?(visibleObjectCaustics&&material.userData.projectedCaustics?1:0):emission*.55;
+  material.emissiveIntensity=enabled?(causticMode==='wave'?(visibleObjectCaustics&&material.userData.projectedCaustics?1:0):emission*.55):0;
  if(visibleObjectCaustics&&causticMode==='wave')for(const material of underwaterObjectMaterials)if(material.userData.projectedCaustics)material.emissive.set(0x000000);
  if(causticObjectUniforms){const u=causticObjectUniforms;u.origin.value.set(Number.isFinite(causticProjectionX)?causticProjectionX:0,Number.isFinite(causticProjectionZ)?causticProjectionZ:0);u.controls.value.set(causticProjectionWidth,enabled&&causticMode==='wave'?emission*objectCausticStrength:0,Math.max(.4,waterClarity),depthAbsorption);u.floorOrigin.value.set(waterFloor?.position.x||0,waterFloor?.position.z||0);u.optics.value.set(clockTime,waveHeight,causticFocus,waveTransmissionMaterialActive?1:0);}
 }
@@ -11799,7 +11799,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.22 volumetric fallback: '+volumeMarchFault);
+ status('28.48.23 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12244,4 +12244,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.22 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.23 -->

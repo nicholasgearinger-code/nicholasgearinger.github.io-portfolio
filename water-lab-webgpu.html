@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Rift Water Lab · WebGPU 28.48.19 3D coastal free surface reconstruction</title>
+<title>Rift Water Lab · WebGPU 28.48.20 3D coastal free surface reconstruction</title>
 <style>
 :root{color-scheme:dark;font-family:system-ui,-apple-system,sans-serif}*{box-sizing:border-box}
 body{margin:0;background:#061d29;color:#e3f9fc;overflow:hidden}canvas{position:fixed;inset:0;width:100%;height:100%}
@@ -115,7 +115,7 @@ button,a{border-radius:10px;padding:9px 12px;color:#defeff;background:#11506a;bo
 <div id="dashboard">
  <div class="panel" id="hudPanel">
   <div class="hudRow">
-   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.19</span></span>
+   <span class="hudTitle">Rift Water Lab <span style="color:#6de3e4">28.48.20</span></span>
    <div class="hudReadout"><span id="fps">FPS: —</span><span id="boatSpeed">Speed: 0.0</span></div>
   </div>
   <div id="islandWaypoint" style="display:flex;align-items:center;gap:9px;padding:7px 0;color:#c5f5e9;font-size:13px"><span id="islandArrow" style="display:inline-block;font-size:22px;line-height:1;transform-origin:center">↑</span><span id="islandDistance">Island · locating</span></div>
@@ -447,7 +447,7 @@ function updateColorProbe(t){
   if(!liveOpticsTest&&t-colorProbeLast<.25)return;
   if(liveOpticsTest)colorProbeReady=false;
   camera.updateMatrixWorld(true);
-  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?(unifiedOpticalComposite?640:320):480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
+  const aspect=Math.max(.1,camera.aspect),captureSize=liveOpticsTest?(unifiedOpticalComposite?480:320):480,w=aspect>=1?captureSize:Math.max(96,Math.round(captureSize*aspect)),h=aspect>=1?Math.max(96,Math.round(captureSize/aspect)):captureSize;
   if(colorProbeTarget.width!==w||colorProbeTarget.height!==h)colorProbeTarget.setSize(w,h);
   if(colorProbeTarget.depthTexture&&!depthProbeQuad&&!depthProbeFault){
    try{
@@ -10294,7 +10294,7 @@ function applyShallowBottomReturn(x,z,t,b,out,i){
  const r=.88*grain*light*Math.exp(-path*.20),g=.82*grain*light*Math.exp(-path*.080),blue=.66*grain*light*Math.exp(-path*.040);
  out[i]+=(r-out[i])*w;out[i+1]+=(g-out[i+1])*w;out[i+2]+=(blue-out[i+2])*w;
 }
-function sharedFoamSkinCoverage(x,z){return sharedShoreWhitewater&&foamSkin?.visible&&foamSkin.material?.userData?.gpuFoamSkin?oceanFoamSupport(x,z):0;}
+function sharedFoamSkinCoverage(x,z){return sharedShoreWhitewater&&(!liveOpticsTest||oceanURLParams.has('foamOverlay'))&&foamSkin?.visible&&foamSkin.material?.userData?.gpuFoamSkin?oceanFoamSupport(x,z):0;}
 function applyUnifiedCoastalFoam(x,z,t,b,out,i){
  applyShallowBottomReturn(x,z,t,b,out,i);
  if(b.weight<=0)return;
@@ -11796,7 +11796,7 @@ function disableVolumeMarch(error){
  volumeMarchFault=String(error?.message||error);volumeMarchActive=false;
  screenLightPipeline.outputNode=volumeMarchBase;screenLightPipeline.needsUpdate=true;
  console.warn('Volume march fallback to existing screen scattering',error);
- status('28.48.19 volumetric fallback: '+volumeMarchFault);
+ status('28.48.20 volumetric fallback: '+volumeMarchFault);
  return true;
 }
 async function initScreenSpaceLighting(){
@@ -12130,7 +12130,8 @@ async function init3D(forceWebGL=false){
     const debugHidden=[];
     // In the live composite the same surface now shades coastal and local foam.
     // Keep the physical-material overlay available for fallback/underwater views.
-    // Keep the shared deformable foam skin visible in the normal live composite.
+    // Diagnostic isolation: avoid overlapping nearly coplanar liquid and foam surfaces in live optics.
+    if(!oceanURLParams.has('foamOverlay')&&foamSkin?.visible){debugHidden.push(foamSkin);foamSkin.visible=false;}
     if(hideOpticsOverlays||opticsDebugMode!=='normal')for(const obj of new Set([shoreContinuousMesh,shoreSwashMesh,shoreBreakerMesh,foamMesh,foamSkin,filamentMesh,hullSheet,hullVolumeMesh,deckWaterMesh,coastalAirMesh,liquidFoamMesh,foamVolumeMesh,...coastalLipMeshes])){if(obj?.visible){debugHidden.push(obj);obj.visible=false;}}
     try{
      refractionProbeMaterial.positionNode=original.positionNode;
@@ -12240,4 +12241,4 @@ begin().catch(error=>{
 });
 </script>
 </body></html>
-<!-- GitHub Pages redeploy trigger for Water Lab 28.48.19 -->
+<!-- GitHub Pages redeploy trigger for Water Lab 28.48.20 -->
